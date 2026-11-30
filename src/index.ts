@@ -87,6 +87,7 @@ import {
   AUTO_SOURCE,
   PRESET_PREFIX,
   getActiveAccount,
+  credentialOwner,
   getCachedCredentials,
   reloadCredentialsFromSource,
   syncAuthJson,
@@ -407,7 +408,14 @@ export function topUpQuota(trigger: string): void {
   const cfg = getConfig()
   if (!cfg.quotaProbe) return
   const all = refreshAccountsList()
-  const targets = probeTargets(all, (a) => refreshIfNeeded(a))
+  // A borrowed token is another account's: probing with it would file that
+  // account's usage under this one.
+  const targets = probeTargets(all, (a) => {
+    const renewed = refreshIfNeeded(a)
+    return renewed && credentialOwner(renewed, a.source) === a.source
+      ? renewed
+      : null
+  })
   const live = new Set(targets.map((t) => t.source))
   const accounts = all.filter((a) => live.has(a.source))
   if (targets.length === 0) return
@@ -991,12 +999,18 @@ const plugin: PluginWithOptions = async (
             // then -- which wrote one account's headers onto another's key,
             // until three separate subscriptions were all reporting the same
             // reset anchor and the balancer called them unanimously spent.
-            let servingSource =
+            //
+            // Credentials borrowed from another account (the requested one
+            // could not refresh) are credited to the account that owns them.
+            const requestedSource =
               (sessionCreds && ocSessionId
                 ? (boundSource(ocSessionId) ?? null)
                 : null) ??
               getActiveAccount()?.source ??
               null
+            let servingSource = latest
+              ? credentialOwner(latest, requestedSource)
+              : requestedSource
 
             if (!latest) {
               log("fetch_no_credentials", { modelId: "unknown" })
@@ -1399,7 +1413,10 @@ const plugin: PluginWithOptions = async (
                 rotatedCreds &&
                 rotatedCreds.accessToken !== latest.accessToken
               ) {
-                servingSource = rotated?.source ?? servingSource
+                servingSource = credentialOwner(
+                  rotatedCreds,
+                  rotated?.source ?? servingSource,
+                )
                 steps.push(
                   `rotate:${accountKey(refusedSource ?? "?")}>${accountKey(servingSource ?? "?")}`,
                 )
