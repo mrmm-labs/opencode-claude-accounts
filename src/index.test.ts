@@ -2106,6 +2106,171 @@ describe("quota attribution — the account that served, not the one now active"
   // reset anchor and the same utilisation, which the balancer then read as
   // unanimous exhaustion and refused to rotate past -- while the API went on
   // answering normally.
+  // The requested account cannot refresh, so the request goes out on another
+  // account's token. The response then describes that other account.
+  it("credits borrowed credentials to their owner, never to the failed account", async () => {
+    const originalNow = Date.now
+    const originalSetTimeout = globalThis.setTimeout
+    const originalHome = process.env.HOME
+    const originalPath = process.env.PATH
+    const originalFetch = globalThis.fetch
+    const tempHome = await mkdtemp(join(tmpdir(), "opencode-claude-auth-lend-"))
+    process.env.HOME = tempHome
+    process.env.PATH = tempHome // no `claude` CLI to refresh through
+    Date.now = () => 1_700_000_000_000
+    globalThis.setTimeout = (() => ({
+      unref() {},
+    })) as unknown as typeof setTimeout
+
+    try {
+      const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+        aExpiresAt: Date.now() + 8 * 60 * 60_000,
+        bExpiresAt: Date.now() - 60_000,
+        bRefreshResult: "fail",
+      })
+      const mod = helpersModule as unknown as {
+        default: (i: never) => Promise<unknown>
+        setActiveAccountSource: (s: string) => void
+      }
+      globalThis.fetch = (async () =>
+        new Response("ok", {
+          status: 200,
+          headers: {
+            "anthropic-ratelimit-unified-5h-utilization": "0.42",
+            "anthropic-ratelimit-unified-5h-reset": "1700003600",
+            "anthropic-ratelimit-unified-5h-status": "allowed",
+            "anthropic-ratelimit-unified-7d-utilization": "0.11",
+            "anthropic-ratelimit-unified-7d-reset": "1700500000",
+          },
+        })) as typeof fetch
+
+      const plugin = await mod.default({} as never)
+      const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typed.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+
+      mod.setActiveAccountSource("acct-b") // the dead one
+      await authConfig.fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: JSON.stringify({ model: "claude-haiku-4-5", messages: [] }),
+      })
+
+      const cache = JSON.parse(
+        await readFile(
+          join(tempHome, ".local/share/opencode/claude-auth/quota.json"),
+          "utf8",
+        ),
+      ) as Record<string, { fiveHour?: { utilization: number } }>
+
+      assert.equal(
+        cache["acct-a"]?.fiveHour?.utilization,
+        0.42,
+        "the account whose token was used owns the reading",
+      )
+      assert.equal(
+        cache["acct-b"],
+        undefined,
+        "the account that could not refresh served nothing and must hold nothing",
+      )
+    } finally {
+      Date.now = originalNow
+      globalThis.setTimeout = originalSetTimeout
+      globalThis.fetch = originalFetch
+      process.env.PATH = originalPath
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  })
+
+  it("files a 429 on borrowed credentials against their owner, never the failed account", async () => {
+    const originalNow = Date.now
+    const originalSetTimeout = globalThis.setTimeout
+    const originalHome = process.env.HOME
+    const originalPath = process.env.PATH
+    const originalFetch = globalThis.fetch
+    const tempHome = await mkdtemp(join(tmpdir(), "opencode-claude-auth-lend-"))
+    process.env.HOME = tempHome
+    process.env.PATH = tempHome // no `claude` CLI to refresh through
+    Date.now = () => 1_700_000_000_000
+    globalThis.setTimeout = (() => ({
+      unref() {},
+    })) as unknown as typeof setTimeout
+
+    try {
+      const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+        aExpiresAt: Date.now() + 8 * 60 * 60_000,
+        bExpiresAt: Date.now() - 60_000,
+        bRefreshResult: "fail",
+      })
+      const mod = helpersModule as unknown as {
+        default: (i: never) => Promise<unknown>
+        setActiveAccountSource: (s: string) => void
+      }
+      globalThis.fetch = (async () =>
+        new Response("rate limited", {
+          status: 429,
+          headers: {
+            "anthropic-ratelimit-unified-5h-utilization": "0.42",
+            "anthropic-ratelimit-unified-5h-reset": "1700003600",
+            "retry-after": "86400",
+            "anthropic-ratelimit-unified-5h-status": "rejected",
+            "anthropic-ratelimit-unified-7d-utilization": "0.11",
+            "anthropic-ratelimit-unified-7d-reset": "1700500000",
+          },
+        })) as typeof fetch
+
+      const plugin = await mod.default({} as never)
+      const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typed.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+
+      mod.setActiveAccountSource("acct-b") // the dead one
+      await authConfig.fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: JSON.stringify({ model: "claude-haiku-4-5", messages: [] }),
+      })
+
+      const cache = JSON.parse(
+        await readFile(
+          join(tempHome, ".local/share/opencode/claude-auth/quota.json"),
+          "utf8",
+        ),
+      ) as Record<string, { fiveHour?: { utilization: number } }>
+
+      assert.equal(
+        cache["acct-a"]?.fiveHour?.utilization,
+        0.42,
+        "the account whose token was used owns the reading",
+      )
+      assert.equal(
+        cache["acct-b"],
+        undefined,
+        "the account that could not refresh served nothing and must hold nothing",
+      )
+    } finally {
+      Date.now = originalNow
+      globalThis.setTimeout = originalSetTimeout
+      globalThis.fetch = originalFetch
+      process.env.PATH = originalPath
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  })
+
   it("credits the response to the dispatch account after a mid-flight rotation", async () => {
     const originalNow = Date.now
     const originalSetTimeout = globalThis.setTimeout

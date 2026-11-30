@@ -33,6 +33,26 @@ const accountCacheMap = new Map<
   string,
   { creds: ClaudeCredentials; cachedAt: number }
 >()
+// Credentials handed to one account but owned by another (see tryFallbackAccount).
+// The owner travels with the object so whoever reads a response can credit the
+// account whose token was actually used; the requested account never owns them.
+const lentOwners = new WeakMap<ClaudeCredentials, string>()
+const LEND_COOLDOWN_MS = 5 * 60_000
+const lentTo = new Map<string, { creds: ClaudeCredentials; until: number }>()
+
+export function credentialOwner(
+  creds: ClaudeCredentials,
+  requested: string | null,
+): string | null {
+  return lentOwners.get(creds) ?? requested
+}
+
+function lend(owner: string, creds: ClaudeCredentials): ClaudeCredentials {
+  const copy = { ...creds }
+  lentOwners.set(copy, owner)
+  return copy
+}
+
 let activeAccountSource: string | null = null
 let allAccounts: ClaudeAccount[] = []
 
@@ -587,6 +607,18 @@ export function refreshIfNeeded(
   const creds = target.credentials
   if (creds.expiresAt > Date.now() + thresholdMs) return creds
 
+  // A borrowed token stands in while the account's own refresh keeps failing,
+  // so a dead account is not retried (a blocking CLI call) on every cache miss.
+  const lent = lentTo.get(target.source)
+  if (
+    lent &&
+    Number.isFinite(thresholdMs) &&
+    lent.until > Date.now() &&
+    lent.creds.expiresAt > Date.now() + 60_000
+  ) {
+    return lent.creds
+  }
+
   const previousExpiry = creds.expiresAt
 
   log("refresh_needed", {
@@ -659,7 +691,10 @@ export function refreshIfNeeded(
   if (!cliSucceeded) {
     const fallback = tryFallbackAccount(target.source)
     if (fallback) {
-      target.credentials = fallback
+      lentTo.set(target.source, {
+        creds: fallback,
+        until: Date.now() + LEND_COOLDOWN_MS,
+      })
       return fallback
     }
 
@@ -718,7 +753,7 @@ function tryFallbackAccount(excludeSource: string): ClaudeCredentials | null {
         failedSource: excludeSource ?? "(unknown)",
         usedSource: account.source,
       })
-      return account.credentials
+      return lend(account.source, account.credentials)
     }
   }
 
@@ -738,7 +773,7 @@ function tryFallbackAccount(excludeSource: string): ClaudeCredentials | null {
         failedSource: excludeSource,
         usedSource: account.source,
       })
-      return fresh
+      return lend(account.source, fresh)
     }
   }
   return null

@@ -763,6 +763,54 @@ describe("credential caching", () => {
     }
   })
 
+  it("borrowed credentials carry their owner and leave the failed account untouched", async () => {
+    const originalNow = Date.now
+    const now = 1_700_000_000_000
+    Date.now = () => now
+
+    try {
+      const { credentialsModule } = await loadCredentialsWithCountingKeychain(
+        now - 1_000,
+      )
+      const owner = (
+        credentialsModule as unknown as {
+          credentialOwner: (c: Creds, requested: string | null) => string | null
+        }
+      ).credentialOwner
+      const failed = {
+        label: "Account 1",
+        source: "Claude Code-credentials-aabbccdd",
+        credentials: {
+          accessToken: "stale-suffixed",
+          refreshToken: "rt-suffixed",
+          expiresAt: now - 1_000,
+        },
+      }
+      const lender = {
+        label: "Account 2",
+        source: "Claude Code-credentials",
+        credentials: {
+          accessToken: "fresh-primary",
+          refreshToken: "rt-primary",
+          expiresAt: now + 8 * 60 * 60_000,
+        },
+      }
+      credentialsModule.initAccounts([failed, lender])
+
+      const borrowed = credentialsModule.refreshIfNeeded()
+      assert.equal(borrowed?.accessToken, "fresh-primary")
+      assert.equal(owner(borrowed!, failed.source), lender.source)
+      assert.equal(failed.credentials.accessToken, "stale-suffixed")
+      assert.equal(lender.credentials.accessToken, "fresh-primary")
+      assert.equal(owner(lender.credentials, lender.source), lender.source)
+
+      const again = credentialsModule.refreshIfNeeded()
+      assert.equal(again, borrowed, "a dead account is not retried per call")
+    } finally {
+      Date.now = originalNow
+    }
+  })
+
   it("reloadActiveAccount picks up rotated keychain credentials in place", async () => {
     const now = Date.now()
     const { credentialsModule, keychainModule } =
