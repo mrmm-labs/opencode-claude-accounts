@@ -30,6 +30,8 @@ import {
   quotaForAccount,
   readQuotaCache,
   writeQuotaForAccount,
+  setLoginExpired,
+  noteLoginNotice,
   claimProbe,
   type AccountQuota,
 } from "./quota.ts"
@@ -174,6 +176,81 @@ describe("bindingWindow", () => {
     assert.equal(bindingWindow({ fiveHour: five, observedAt: 0 }), five)
     assert.equal(bindingWindow({ sevenDay: seven, observedAt: 0 }), seven)
     assert.equal(bindingWindow({ observedAt: 0 }), undefined)
+  })
+})
+
+describe("login expired", () => {
+  const tmp = () => join(mkdtempSync(join(tmpdir(), "quota-login-")), "q.json")
+  const reading = {
+    fiveHour: { utilization: 0.4, status: "allowed" },
+    observedAt: 1000,
+  }
+
+  it("is flagged on a failed refresh, keeping the readings and observedAt", () => {
+    const p = tmp()
+    writeQuotaForAccount("acct-a", reading as AccountQuota, p)
+    noteLoginNotice(
+      { kind: "refresh-failed", source: "acct-a", reason: "x" },
+      p,
+    )
+    const e = readQuotaCache(p)["acct-a"]
+    assert.ok(e?.loginExpired)
+    assert.equal(e?.observedAt, 1000)
+    assert.equal(e?.fiveHour?.utilization, 0.4)
+    assert.equal(formatQuotaPrefix(e, 2000), "[login expired]")
+  })
+
+  it("flags the failed account on a switch, never the one borrowed from", () => {
+    const p = tmp()
+    noteLoginNotice(
+      {
+        kind: "account-switched",
+        failedSource: "acct-b",
+        usedSource: "acct-a",
+      },
+      p,
+    )
+    const cache = readQuotaCache(p)
+    assert.ok(cache["acct-b"]?.loginExpired)
+    assert.equal(cache["acct-a"], undefined)
+  })
+
+  it("is never aged out of quotaForAccount", () => {
+    const p = tmp()
+    noteLoginNotice(
+      { kind: "refresh-failed", source: "acct-a", reason: "x" },
+      p,
+    )
+    assert.ok(quotaForAccount("acct-a", readQuotaCache(p), 9_999_999_999))
+  })
+
+  it("clears on a later refresh and on any fresh reading", () => {
+    const p = tmp()
+    setLoginExpired("acct-a", true, p)
+    noteLoginNotice(
+      {
+        kind: "refresh-succeeded",
+        source: "acct-a",
+        extendedByMinutes: 5,
+        via: "oauth",
+      },
+      p,
+    )
+    assert.equal(readQuotaCache(p)["acct-a"]?.loginExpired, undefined)
+
+    setLoginExpired("acct-a", true, p)
+    writeQuotaForAccount(
+      "acct-a",
+      { ...reading, observedAt: 3000 } as AccountQuota,
+      p,
+    )
+    assert.equal(readQuotaCache(p)["acct-a"]?.loginExpired, undefined)
+  })
+
+  it("does not create an entry just to clear a flag", () => {
+    const p = tmp()
+    setLoginExpired("acct-a", false, p)
+    assert.deepEqual(readQuotaCache(p), {})
   })
 })
 

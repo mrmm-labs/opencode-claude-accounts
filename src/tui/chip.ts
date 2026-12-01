@@ -209,6 +209,7 @@ export function quotaText(
     source,
     opts.now,
   )
+  if (quotaEntry(quota, source)?.loginExpired) return "login expired"
   if (five === undefined && week === undefined) return "no reading"
   // Percentage then time-remaining, the shape the account switcher already
   // uses, so the two surfaces read the same way.
@@ -388,6 +389,8 @@ export function accountHealth(
   source: string | null,
   thresholds: { warnAt: number; weeklyWarnAt: number },
 ): Health {
+  // Nothing to serve with, whatever the last readings said.
+  if (quotaEntry(quota, source)?.loginExpired) return "critical"
   const { five, week, rejected } = utilisation(quota, source)
   if (five === undefined && week === undefined && !rejected) return "unknown"
 
@@ -512,6 +515,8 @@ export function utilisation(
   rejected: boolean
 } {
   const q = quotaEntry(quota, source)
+  // Readings from a login that no longer works are history, not status.
+  if (q?.loginExpired) return { rejected: false }
   const fiveIn = until(q?.fiveHour, now)
   const weekIn = until(q?.sevenDay, now)
   // A window past its reset holds a reading from before the turnover, so it is

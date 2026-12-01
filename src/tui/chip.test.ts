@@ -732,6 +732,36 @@ describe("display vocabulary", () => {
   })
 })
 
+describe("login expired", () => {
+  const expired = {
+    ...q(0.4, 0.2),
+    loginExpired: 5,
+  } as QuotaCache[string]
+  const cache = { s1: expired } as QuotaCache
+
+  it("replaces the stale numbers in every row", () => {
+    assert.equal(quotaText(cache, "s1"), "login expired")
+    assert.equal(quotaText(cache, "s1", { bars: true }), "login expired")
+    assert.equal(
+      quotaText(cache, "s1", { spend: true, includeWeek: false }),
+      "login expired",
+    )
+  })
+
+  it("is critical and carries no readings", () => {
+    assert.equal(
+      accountHealth(cache, "s1", { warnAt: 0.9, weeklyWarnAt: 0.85 }),
+      "critical",
+    )
+    assert.deepEqual(utilisation(cache, "s1"), { rejected: false })
+  })
+
+  it("leaves other accounts alone", () => {
+    const both = { ...cache, s2: q(0.1, 0.1) } as QuotaCache
+    assert.notEqual(quotaText(both, "s2"), "login expired")
+  })
+})
+
 describe("accountHealth", () => {
   const TH = { warnAt: 0.9, weeklyWarnAt: 0.85 }
 

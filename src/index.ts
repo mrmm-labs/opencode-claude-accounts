@@ -30,6 +30,7 @@ import {
   refreshQuotas,
   fetchIdentities,
   writeQuotaForAccount,
+  noteLoginNotice,
   accountKey,
   teeUsage,
   parseNonStreamUsage,
@@ -638,6 +639,7 @@ const plugin: PluginWithOptions = async (
     // only in a log file nobody had enabled.
     const shownNotices = new Map<string, number>()
     setNoticeSink((notice) => {
+      noteLoginNotice(notice)
       try {
         const advisory = noticeToToast(notice, {
           showSuccess: getConfig().toastOnRefresh,
