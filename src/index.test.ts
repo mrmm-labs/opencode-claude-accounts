@@ -2175,9 +2175,13 @@ describe("quota attribution — the account that served, not the one now active"
         "the account whose token was used owns the reading",
       )
       assert.equal(
-        cache["acct-b"],
+        cache["acct-b"]?.fiveHour,
         undefined,
         "the account that could not refresh served nothing and must hold nothing",
+      )
+      assert.ok(
+        cache["acct-b"]?.loginExpired,
+        "the account that could not refresh is shown as login expired",
       )
     } finally {
       Date.now = originalNow
@@ -2257,7 +2261,7 @@ describe("quota attribution — the account that served, not the one now active"
         "the account whose token was used owns the reading",
       )
       assert.equal(
-        cache["acct-b"],
+        cache["acct-b"]?.fiveHour,
         undefined,
         "the account that could not refresh served nothing and must hold nothing",
       )

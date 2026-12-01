@@ -32,6 +32,7 @@ import { accountKey, accountReadKeys } from "./account-key.ts"
 import { withFileLock } from "./file-lock.ts"
 import { primeJsonFresh, readJsonFresh } from "./file-memo.ts"
 import { dataFile } from "../paths.ts"
+import type { Notice } from "../notify.ts"
 
 /** One rate-limit window. */
 export type QuotaWindow = {
@@ -121,6 +122,12 @@ export type AccountQuota = {
   limits?: LimitReading[]
   /** Which organization this account bills against. */
   orgName?: string
+  /**
+   * Unix seconds the account's token could not be renewed. Set apart from the
+   * readings, which then describe a login that no longer works. Any fresh write
+   * drops it: a response or probe from the account proves the login is back.
+   */
+  loginExpired?: number
 }
 
 const PREFIX = "anthropic-ratelimit-unified-"
@@ -233,6 +240,7 @@ export function formatQuotaPrefix(
   now: number = Math.floor(Date.now() / 1000),
 ): string {
   if (!quota) return ""
+  if (quota.loginExpired) return "[login expired]"
   const w = bindingWindow(quota)
   if (!w) return ""
 
@@ -322,6 +330,51 @@ export function writeQuotaForAccount(
 }
 
 /**
+ * Flag an account whose token cannot be renewed, or clear the flag. The old
+ * readings stay (the balancer and history still want them) and `observedAt` is
+ * left alone, because it is how the TUI infers which account is serving.
+ */
+export function setLoginExpired(
+  source: string,
+  expired: boolean,
+  path: string = quotaCachePath(),
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
+  try {
+    const key = accountKey(source)
+    const prior = quotaEntry(readQuotaCache(path), source)
+    if (!!prior?.loginExpired === expired) return true
+    if (!prior && !expired) return true
+    const dir = dirname(path)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    return withFileLock(path, () => {
+      const cache = { ...readQuotaCache(path) }
+      const current = quotaEntry(cache, source)
+      const { loginExpired: _drop, ...rest } = current ?? { observedAt: 0 }
+      cache[key] = expired ? { ...rest, loginExpired: now } : rest
+      if (key !== source) delete cache[source]
+      const tmp = `${path}.tmp-${process.pid}`
+      writeFileSync(tmp, `${JSON.stringify(cache, null, 2)}\n`, "utf8")
+      renameSync(tmp, path)
+      primeJsonFresh(path, cache)
+      return true
+    })
+  } catch {
+    return false
+  }
+}
+
+/** Keep the quota cache in step with credential notices; ignores the rest. */
+export function noteLoginNotice(notice: Notice, path?: string): void {
+  if (notice.kind === "refresh-failed")
+    setLoginExpired(notice.source, true, path)
+  else if (notice.kind === "account-switched")
+    setLoginExpired(notice.failedSource, true, path)
+  else if (notice.kind === "refresh-succeeded")
+    setLoginExpired(notice.source, false, path)
+}
+
+/**
  * The cache entry for one Keychain source: its id key first, then the source
  * (un-migrated installs). Every reader goes through this -- indexing the cache
  * by source directly reads a superseded pre-migration entry.
@@ -345,6 +398,8 @@ export function quotaForAccount(
   // Try the id key first (how new writes key), then the raw source (old
   // writes, un-migrated installs). First hit wins.
   const q = quotaEntry(cache, source)
+  // Never aged out: an expired login must show as one, not as nothing.
+  if (q?.loginExpired) return q
   if (!q || typeof q.observedAt !== "number") return undefined
   if (now - q.observedAt > maxAgeSeconds) return undefined
   return q
