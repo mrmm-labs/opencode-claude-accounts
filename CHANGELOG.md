@@ -35,6 +35,13 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.2.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.1.1...v5.2.0) (2026-12-01)
+
+
+### Features
+
+* **tui:** show login expired instead of stale quota for dead accounts ([#45](https://github.com/mrmm-labs/opencode-claude-accounts/issues/45)) ([52ebc1a](https://github.com/mrmm-labs/opencode-claude-accounts/commit/52ebc1a0e8202e67643a213b4b91a0bcc4193214))
+
 ## [5.1.1](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.1.0...v5.1.1) (2026-11-30)
 
 
