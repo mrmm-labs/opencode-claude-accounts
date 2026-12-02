@@ -55,6 +55,7 @@ import {
 } from "../dist/balance/index.js"
 import { spentBanner } from "../dist/tui/spent.js"
 import { dataFile } from "../dist/paths.js"
+import { burnRows, type Burn } from "../dist/tui/burn.js"
 import {
   recentRequests,
   requestListRow,
@@ -617,6 +618,7 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
     totals?: ReturnType<typeof globalTotals>
     tools?: ReturnType<typeof traffic>
     daily?: number[]
+    burn?: Burn
     error?: string
   }
   // The scan takes seconds on a large store and bun:sqlite blocks its thread, so it runs in
@@ -1068,11 +1070,13 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
                   ? levelColour(row.level)
                   : row.tone === "burn"
                     ? api.theme.current.accent
-                    : row.tone === "projection"
-                      ? api.theme.current.primary
-                      : row.tone === "axis"
-                        ? api.theme.current.textMuted
-                        : api.theme.current.text,
+                    : row.tone === "good"
+                      ? api.theme.current.success
+                      : row.tone === "projection"
+                        ? api.theme.current.primary
+                        : row.tone === "axis"
+                          ? api.theme.current.textMuted
+                          : api.theme.current.text,
             }}
           >
             {row.value}
@@ -1514,6 +1518,20 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
             />
             <Show when={!isFolded("forecast")}>
               <Rows rows={windows()} />
+            </Show>
+            <Show when={globalTok().burn}>
+              {(b) => (
+                <>
+                  <Heading
+                    title="Burn"
+                    note="(all sessions, vs 7d)"
+                    fold="burn"
+                  />
+                  <Show when={!isFolded("burn")}>
+                    <Rows rows={burnRows(b())} />
+                  </Show>
+                </>
+              )}
             </Show>
           </box>
         )
