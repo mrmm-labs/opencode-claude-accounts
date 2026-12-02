@@ -8,7 +8,6 @@
 
 import { parentPort, workerData } from "node:worker_threads"
 
-import { scanBurn, type Burn } from "./burn.ts"
 import { readStore } from "./store.ts"
 import { dailySeries, globalTotals } from "./tokens.ts"
 import { traffic } from "./traffic.ts"
@@ -22,7 +21,6 @@ export type GlobalScan = {
   totals?: ReturnType<typeof globalTotals>
   tools?: ReturnType<typeof traffic>
   daily?: number[]
-  burn?: Burn
   error?: string
 }
 
@@ -33,9 +31,7 @@ export function scanGlobal(open: () => Db, now: number): GlobalScan {
       (sql, since) => db.query(sql).all(since),
       now - 7 * 86_400_000,
     )
-    const burn = scanBurn((sql) => db.query(sql).all(), now)
     return {
-      ...(burn ? { burn } : {}),
       totals: globalTotals(rows),
       tools: traffic(calls),
       daily: dailySeries(

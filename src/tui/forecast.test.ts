@@ -413,26 +413,14 @@ describe("forecastSummaryRows", () => {
   }
   const clock = (s: number) => `t+${Math.round((s - NOW) / 60)}m`
   const by = (f: Forecast) =>
-    Object.fromEntries(
-      forecastSummaryRows(
-        f,
-        clock,
-        new Map([
-          ["a", "Team 1"],
-          ["b", "Team 2"],
-        ]),
-      ).map((r) => [r.label, r]),
-    )
+    Object.fromEntries(forecastSummaryRows(f, clock).map((r) => [r.label, r]))
 
-  it("says room in accounts, whether it lasts, the closest account and the next refill", () => {
+  it("says 5h room in accounts and whether it lasts, and leaves the weekly view to aw.ts", () => {
     const r = by(base)
     assert.equal(r["5h left"]!.value, "1.4 of 3 accounts")
     assert.equal(r["5h"]!.value, "lasts at 6%/h")
-    assert.equal(r["week left"]!.value, "1.0 of 3 accounts")
-    assert.equal(r.closest!.value, "Team 1: 94% of week used")
-    assert.equal(r.closest!.level, "warn")
-    assert.equal(r["next refill"]!.value, "Team 2 5h at t+30m")
     assert.equal(r.others, undefined)
+    assert.deepEqual(Object.keys(r), ["5h left", "5h"])
   })
 
   it("warns with the run-out time, and blames outside use when it dominates", () => {

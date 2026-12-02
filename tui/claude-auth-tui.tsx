@@ -45,7 +45,7 @@ import {
   refreshAccountsList,
   saveAccountSource,
 } from "../dist/credentials.js"
-import { readQuotaCache } from "../dist/balance/quota.js"
+import { quotaEntry, readQuotaCache } from "../dist/balance/quota.js"
 import { readShapeFile } from "../dist/introspect.js"
 import {
   expandGroupRefs,
@@ -55,7 +55,7 @@ import {
 } from "../dist/balance/index.js"
 import { spentBanner } from "../dist/tui/spent.js"
 import { dataFile } from "../dist/paths.js"
-import { burnRows, type Burn } from "../dist/tui/burn.js"
+import { awRows } from "../dist/tui/aw.js"
 import {
   recentRequests,
   requestListRow,
@@ -593,13 +593,28 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
         }),
       )
       const clock = (epoch: number) => resetClock(epoch)
+      const cache = readQuotaCache()
+      const aw = awRows(
+        samples,
+        accounts.map((a) => {
+          const q = quotaEntry(cache, a.source)
+          return {
+            name: accountKey(a.source),
+            u7: q?.sevenDay?.utilization,
+            resetsAt: q?.sevenDay?.resetsAt,
+            expired: !!q?.loginExpired,
+            inRotation: sources.includes(a.source),
+          }
+        }),
+        Date.now(),
+      )
       return {
-        summary: forecastSummaryRows(f, clock, names),
+        summary: [...forecastSummaryRows(f, clock), ...aw.rows],
         lines: forecastLines(f, clock, idNames),
-        now: f.idle ? undefined : `${Math.round(f.nowPace * 100)}%/h`,
+        note: aw.note,
       }
     } catch {
-      return { summary: [] as Row[], lines: [] as Row[], now: undefined }
+      return { summary: [] as Row[], lines: [] as Row[], note: undefined }
     }
   }
   const [pace, setPace] = createSignal(readForecast())
@@ -618,7 +633,6 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
     totals?: ReturnType<typeof globalTotals>
     tools?: ReturnType<typeof traffic>
     daily?: number[]
-    burn?: Burn
     error?: string
   }
   // The scan takes seconds on a large store and bun:sqlite blocks its thread, so it runs in
@@ -1070,13 +1084,11 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
                   ? levelColour(row.level)
                   : row.tone === "burn"
                     ? api.theme.current.accent
-                    : row.tone === "good"
-                      ? api.theme.current.success
-                      : row.tone === "projection"
-                        ? api.theme.current.primary
-                        : row.tone === "axis"
-                          ? api.theme.current.textMuted
-                          : api.theme.current.text,
+                    : row.tone === "projection"
+                      ? api.theme.current.primary
+                      : row.tone === "axis"
+                        ? api.theme.current.textMuted
+                        : api.theme.current.text,
             }}
           >
             {row.value}
@@ -1508,30 +1520,12 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
       sidebar_content() {
         // The plain answers; per-account lines and charts are in details.
         const windows = () => pace().summary
-        const now = () => pace().now
+        const note = () => pace().note
         return (
           <box>
-            <Heading
-              title="Forecast"
-              fold="forecast"
-              note={now() ? `(now ${now()})` : undefined}
-            />
+            <Heading title="Forecast" fold="forecast" note={note()} />
             <Show when={!isFolded("forecast")}>
               <Rows rows={windows()} />
-            </Show>
-            <Show when={globalTok().burn}>
-              {(b) => (
-                <>
-                  <Heading
-                    title="Burn"
-                    note="(all sessions, vs 7d)"
-                    fold="burn"
-                  />
-                  <Show when={!isFolded("burn")}>
-                    <Rows rows={burnRows(b())} />
-                  </Show>
-                </>
-              )}
             </Show>
           </box>
         )
