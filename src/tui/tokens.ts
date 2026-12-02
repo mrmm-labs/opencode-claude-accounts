@@ -234,7 +234,7 @@ export type Row = {
   value: string
   level?: "ok" | "warn" | "critical"
   /** Colour role when level is ok: a chart's line, or its axis and scale. */
-  tone?: "burn" | "projection" | "axis" | "good"
+  tone?: "burn" | "projection" | "axis"
 }
 
 /** Sidebar rows for the session on screen. */

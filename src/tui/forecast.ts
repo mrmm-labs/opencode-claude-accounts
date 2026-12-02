@@ -691,19 +691,14 @@ export function toSourceKeys<T extends { account: string }>(
 }
 
 /**
- * The sidebar's forecast: how much is left, whether it lasts, and which
- * account is closest to empty.
- *
- * Room is counted in accounts (1.0 = one account's full window) because that
- * is how the pool is bought and how it is reasoned about; per-account rows and
- * the charts stay in forecastLines for the details view.
+ * The sidebar's 5h forecast: how much is left and whether it lasts. The weekly
+ * view is aw.ts, in account-weeks; per-account rows and the charts stay in
+ * forecastLines for the details view.
  */
 export function forecastSummaryRows(
   f: Forecast,
   clock: (epoch: number) => string,
-  names: Map<string, string> = new Map(),
 ): Row[] {
-  const name = (a: string) => names.get(a) ?? a
   const room = (xs: AccountForecast[]) =>
     xs.reduce((t, a) => t + Math.max(0, a.ceiling - a.used), 0)
   const left = (label: string, xs: AccountForecast[]): Row => {
@@ -735,20 +730,7 @@ export function forecastSummaryRows(
   const rows: Row[] = [
     left("5h left", f.fivePerAccount),
     lasts("5h", f.five, pctH, f.idle),
-    left("week left", f.weekPerAccount),
-    lasts("week", f.week, pctD, false),
   ]
-
-  // The usable account with the least weekly room: the next one to drop out.
-  const closest = f.weekPerAccount
-    .filter((a) => a.used < a.ceiling)
-    .sort((a, b) => b.used / b.ceiling - a.used / a.ceiling)[0]
-  if (closest)
-    rows.push({
-      label: "closest",
-      value: `${name(closest.account)}: ${pct(closest.used)} of week used`,
-      level: closest.used / closest.ceiling >= 0.9 ? "warn" : "ok",
-    })
 
   const outside = f.five.outsidePace
   if (outside > 0.005 && outside > f.five.ourPace)
@@ -756,14 +738,6 @@ export function forecastSummaryRows(
       label: "others",
       value: `use ${pctH(outside)}, more than this machine`,
       level: "warn",
-    })
-
-  // The next reset that gives back real room, not one on an idle account.
-  const refill = f.resets.find((r) => r.used >= 0.5)
-  if (refill)
-    rows.push({
-      label: "next refill",
-      value: `${name(refill.account)} 5h at ${clock(refill.at)}`,
     })
   return rows
 }
