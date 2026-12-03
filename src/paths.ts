@@ -15,6 +15,7 @@ export type DataFile =
   | "usage.jsonl"
   | "quota.json"
   | "samples.jsonl"
+  | "work.jsonl"
   | "identities.json"
   | "credit-denials.json"
   | "reserve-allows.json"

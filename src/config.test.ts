@@ -421,6 +421,8 @@ describe("config surface coverage", () => {
     pinBlocksRotation: "0",
     agentReserve: "1",
     tools: "0",
+    capacityWarn: "0",
+    capacityConfidence: "0.8",
     contextLimit: "400000",
     contextEditing: '{"trigger":120000,"keep":4}',
     weights: '{"Acme 1":3}',

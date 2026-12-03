@@ -665,6 +665,13 @@ export type ClaudeAuthConfig = {
    */
   tools: boolean
   /**
+   * Confidence the capacity advice is given at: the largest fleet whose pool
+   * survives to the reset in at least this share of simulated futures.
+   */
+  capacityConfidence: number
+  /** Warn (a toast, never a block) when a subagent starts past the advised count. */
+  capacityWarn: boolean
+  /**
    * Upper bound, in tokens, on the context window OpenCode is told each
    * anthropic model has; 0 keeps the catalog value. OpenCode compacts against
    * that window, so on a 1M model compaction otherwise waits until the history
@@ -814,6 +821,8 @@ export const DEFAULT_CONFIG: ClaudeAuthConfig = {
   groups: {},
   preset: "",
   tools: true,
+  capacityConfidence: 0.9,
+  capacityWarn: true,
   contextLimit: 0,
   contextEditing: false,
 }
@@ -939,6 +948,14 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
 
   const tools = bool(r.tools)
   if (tools !== undefined) out.tools = tools
+
+  const warn = bool(r.capacityWarn)
+  if (warn !== undefined) out.capacityWarn = warn
+  const conf = parseRatio(
+    r.capacityConfidence as string | number | undefined,
+    -1,
+  )
+  if (conf >= 0.5 && conf <= 0.99) out.capacityConfidence = conf
 
   if (r.contextLimit !== undefined) {
     const limit = strictInt(String(r.contextLimit))
@@ -1167,6 +1184,8 @@ const ENV_PARSERS: Record<string, EnvParser> = {
   pinBlocksRotation: (v) => v === "1",
   agentReserve: (v) => v === "1",
   tools: (v) => v === "1",
+  capacityWarn: (v) => v === "1",
+  capacityConfidence: strictRatio,
   contextLimit: strictInt,
   // "1"/"0" toggle the defaults; a JSON object overrides individual knobs.
   contextEditing: (v) => {

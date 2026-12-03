@@ -14,12 +14,12 @@ A dispatcher session that fans work out to subagents has no way to size the flee
 
 ### Config and files
 
-| Item | Default |
-| --- | --- |
-| `capacityConfidence` (0.5 to 0.99, `CLAUDE_AUTH_CAPACITY_CONFIDENCE`) | `0.9` |
-| `capacityWarn` (`CLAUDE_AUTH_CAPACITY_WARN`) | `true` |
-| `work.jsonl` in the data folder: one line per finished piece of work | written by `claude_accounts_work_report` |
-| tools `claude_accounts_burn`, `_capacity`, `_work_report` | on, with the existing `tools` switch |
+| Item                                                                  | Default                                  |
+| --------------------------------------------------------------------- | ---------------------------------------- |
+| `capacityConfidence` (0.5 to 0.99, `CLAUDE_AUTH_CAPACITY_CONFIDENCE`) | `0.9`                                    |
+| `capacityWarn` (`CLAUDE_AUTH_CAPACITY_WARN`)                          | `true`                                   |
+| `work.jsonl` in the data folder: one line per finished piece of work  | written by `claude_accounts_work_report` |
+| tools `claude_accounts_burn`, `_capacity`, `_work_report`             | on, with the existing `tools` switch     |
 
 Nothing here spends another account's quota, so nothing is off by default except what `tools: false` already covers.
 
