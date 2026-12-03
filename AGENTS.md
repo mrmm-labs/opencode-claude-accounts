@@ -103,3 +103,12 @@ pnpm test             # unit tests
 pnpm check:structure  # the rules on this page
 pnpm build            # dist/ — OpenCode loads this, not src/
 ```
+
+## 8. Before changing code
+
+Run `graphify explain "<symbol>"` first; `pnpm run graph` (or `make graph`)
+refreshes the graph, and `make hooks` refreshes it after every merge. The state
+machines are in `docs/state-machines/` and the flows in `docs/workflows/`.
+Change a state, a transition, a guard or a flow and update its page in the same
+PR: `scripts/state-machine-docs.test.ts` (part of `pnpm test`) fails when a page
+and the code disagree.

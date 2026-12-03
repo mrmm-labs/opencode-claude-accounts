@@ -85,6 +85,7 @@
     "test:rotation": "pnpm run build && node --experimental-strip-types scripts/test-rotation-headless.ts",
     "usage": "pnpm run build && node --experimental-strip-types scripts/usage-report.ts",
     "lb": "pnpm run build && node --experimental-strip-types scripts/lb.ts",
+    "graph": "graphify update .",
     "check:structure": "node --experimental-strip-types scripts/check-structure.ts",
     "capture": "node --experimental-strip-types scripts/capture.ts",
     "dash": "pnpm run build && node --experimental-strip-types scripts/dash.ts",
