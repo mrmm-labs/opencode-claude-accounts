@@ -56,6 +56,8 @@ import {
 import { spentBanner } from "../dist/tui/spent.js"
 import { dataFile } from "../dist/paths.js"
 import { awRows } from "../dist/tui/aw.js"
+import { capacityRow } from "../dist/tui/capacity.js"
+import { cachedCapacity } from "../dist/tui/capacity-data.js"
 import {
   recentRequests,
   requestListRow,
@@ -593,6 +595,8 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
         }),
       )
       const clock = (epoch: number) => resetClock(epoch)
+      const found = cachedCapacity(sources)
+      const cap = found ? capacityRow(found.cap) : undefined
       const cache = readQuotaCache()
       const aw = awRows(
         samples,
@@ -609,7 +613,11 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
         Date.now(),
       )
       return {
-        summary: [...forecastSummaryRows(f, clock), ...aw.rows],
+        summary: [
+          ...forecastSummaryRows(f, clock),
+          ...(cap ? [cap] : []),
+          ...aw.rows,
+        ],
         lines: forecastLines(f, clock, idNames),
         note: aw.note,
       }

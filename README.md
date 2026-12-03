@@ -229,14 +229,19 @@ choosing a preset with `autoSwitch: false` would appear to do nothing.
 
 ### Tools
 
-The plugin registers three tools, so the same surfaces are reachable from inside
+The plugin registers six tools, so the same surfaces are reachable from inside
 a session:
 
-| Tool                     | Does                                                                             |
-| ------------------------ | -------------------------------------------------------------------------------- |
-| `claude_accounts_status` | who is serving now, what is selected, and each account's verdict with the reason |
-| `claude_accounts_switch` | switch to a preset, an account, `auto`, or `clear`                               |
-| `claude_accounts_usage`  | per-account requests, share, refusals, latency, rotations                        |
+| Tool                          | Does                                                                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude_accounts_status`      | who is serving now, what is selected, and each account's verdict with the reason                                                                    |
+| `claude_accounts_switch`      | switch to a preset, an account, `auto`, or `clear`                                                                                                  |
+| `claude_accounts_usage`       | per-account requests, share, refusals, latency, rotations                                                                                           |
+| `claude_accounts_burn`        | how fast a session (and its subagents), or every active session, drains the pool, and the odds it lasts to the reset                                |
+| `claude_accounts_capacity`    | how many more concurrent subagents per model the pool carries until the reset, at P50/P80/P90 (budget only; model choice stays with the dispatcher) |
+| `claude_accounts_work_report` | tokens, utilisation and burn rate of finished work; stored as a training sample for the capacity advice                                             |
+
+The capacity advice uses Holt damped smoothing, a seeded block bootstrap and the forecast's simulator; `capacityConfidence` (default 0.9) picks the percentile it advises at, and `capacityWarn` toasts when a new subagent starts past it. Past subagents' paces are learned from the usage log and `work.jsonl`.
 
 They register through the plugin's own `tool` hook rather than a separate MCP
 server: an MCP server would be another process with its own lifecycle and its
@@ -1016,6 +1021,8 @@ true, because ten keys had previously drifted into being file-only.
 | `groups`                 | `CLAUDE_AUTH_GROUPS` (JSON)                   |
 | `preset`                 | `CLAUDE_AUTH_PRESET`                          |
 | `tools`                  | `CLAUDE_AUTH_TOOLS`                           |
+| `capacityConfidence`     | `CLAUDE_AUTH_CAPACITY_CONFIDENCE`             |
+| `capacityWarn`           | `CLAUDE_AUTH_CAPACITY_WARN`                   |
 | `contextLimit`           | `CLAUDE_AUTH_CONTEXT_LIMIT`                   |
 | `agentModels`            | `CLAUDE_AUTH_AGENT_MODELS` (JSON)             |
 | `promptSections`         | `CLAUDE_AUTH_PROMPT_SECTIONS` (JSON)          |

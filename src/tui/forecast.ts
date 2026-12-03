@@ -50,6 +50,13 @@ export type PaceSample = {
   output?: number
   cacheRead?: number
   cacheWrite?: number
+  /**
+   * What this bucket cost at list price (USD), so that a token of Opus weighs
+   * more than one of Haiku. When set it replaces the raw token count as the
+   * weight a utilisation rise is explained by; a sample set must use one or the
+   * other throughout, because the learned ratio is a median over its rows.
+   */
+  cost?: number
 }
 
 /** A learned burn pace for one account and window, or unknown when too few buckets back it. */
@@ -268,7 +275,7 @@ export function activeHours(
   return (buckets.size * BUCKET_MS) / 3_600_000
 }
 
-const median = (xs: number[]): number => {
+export const median = (xs: number[]): number => {
   if (xs.length === 0) return 0
   const s = [...xs].sort((a, b) => a - b)
   const m = Math.floor(s.length / 2)
@@ -277,6 +284,31 @@ const median = (xs: number[]): number => {
 
 const tokens = (s: PaceSample): number =>
   (s.input ?? 0) + (s.output ?? 0) + (s.cacheRead ?? 0) + (s.cacheWrite ?? 0)
+
+const weight = (s: PaceSample): number => s.cost ?? tokens(s)
+
+/**
+ * Utilisation rise per unit of weight (token, or USD when `cost` is set) for one
+ * account's time-ordered samples: the median over buckets where we sent
+ * something and the gauge rose. Undefined below MIN_RATIO_BUCKETS, where it
+ * would be noise.
+ */
+export function learnRatio(
+  sorted: PaceSample[],
+  key: "u5" | "u7",
+): number | undefined {
+  const ratios: number[] = []
+  let prev: number | undefined
+  for (const s of sorted) {
+    const v = s[key]
+    const w = weight(s)
+    if (typeof v === "number") {
+      if (prev !== undefined && v > prev && w > 0) ratios.push((v - prev) / w)
+      prev = v
+    }
+  }
+  return ratios.length >= MIN_RATIO_BUCKETS ? median(ratios) : undefined
+}
 
 /**
  * How fast each account's window is drained by traffic that is NOT ours.
@@ -311,20 +343,7 @@ export function outsideBurn(
 
     // Learn k = utilisation rise per token, from buckets we drove. Per window:
     // a token moves the weekly gauge far less than the 5h one.
-    const ratioFor = (key: "u5" | "u7"): number | undefined => {
-      const ratios: number[] = []
-      let prev: number | undefined
-      for (const s of sorted) {
-        const v = s[key]
-        const tok = tokens(s)
-        if (typeof v === "number") {
-          if (prev !== undefined && v > prev && tok > 0)
-            ratios.push((v - prev) / tok)
-          prev = v
-        }
-      }
-      return ratios.length >= MIN_RATIO_BUCKETS ? median(ratios) : undefined
-    }
+    const ratioFor = (key: "u5" | "u7") => learnRatio(sorted, key)
 
     const windowPace = (
       key: "u5" | "u7",
@@ -345,7 +364,7 @@ export function outsideBurn(
         if (prev !== undefined) {
           buckets++
           const rise = Math.max(0, v - prev)
-          const ours = k !== undefined ? k * tokens(s) : 0
+          const ours = k !== undefined ? k * weight(s) : 0
           outside += Math.max(0, rise - ours)
         }
         prev = v
@@ -366,7 +385,7 @@ export function outsideBurn(
   return out
 }
 
-type Slot = {
+export type Slot = {
   used: number
   /** Ceiling: the pool may spend up to here, leaving 1 - ceiling in reserve. Default 1. */
   ceiling?: number
@@ -425,8 +444,67 @@ export function simulate(
   return undefined
 }
 
-const frac = (v: unknown) =>
+export const frac = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(Math.max(v, 0), 1) : 0
+
+/** What poolSlots reads: the pool, its quota gauges, and what outside users burn. */
+export type SlotInputs = {
+  quota: QuotaCache
+  accounts: string[]
+  /** Unix seconds. */
+  now: number
+  burn: Record<string, { five: OutsidePace; week: OutsidePace }>
+  ceilingOf: (account: string, w: "five" | "week") => number
+}
+
+/**
+ * One simulation slot per account for a window: where its gauge stands, when it
+ * turns over, its ceiling and the outside pace draining it. Shared by the
+ * forecast and the capacity model so both simulate the same pool.
+ */
+export function poolSlots(
+  { quota, accounts, now, burn, ceilingOf }: SlotInputs,
+  key: "fiveHour" | "sevenDay",
+  w: "five" | "week",
+  period: number,
+): Slot[] {
+  return accounts.map((a) => {
+    const q = quotaEntry(quota, a) as
+      | {
+          fiveHour?: {
+            utilization?: number
+            resetsAt?: number
+            status?: string
+          }
+          sevenDay?: {
+            utilization?: number
+            resetsAt?: number
+            status?: string
+          }
+        }
+      | undefined
+    const win = q?.[key]
+    const resetsAt =
+      typeof win?.resetsAt === "number" && win.resetsAt > 0
+        ? win.resetsAt
+        : undefined
+    const turned = resetsAt !== undefined && resetsAt <= now
+    // An account out of WEEKLY quota cannot serve the 5h window either.
+    const weekGone =
+      frac(q?.sevenDay?.utilization) >= 1 &&
+      !((q?.sevenDay?.resetsAt ?? 0) <= now && (q?.sevenDay?.resetsAt ?? 0) > 0)
+    const outsidePerHour = burn[a]?.[w]?.pace ?? 0
+    const perStepDivisor = HOUR / STEP_S
+    return {
+      used: turned ? 0 : frac(win?.utilization),
+      ceiling: ceilingOf(a, w),
+      resetsAt: turned ? resetsAt + period : resetsAt,
+      period,
+      blocked: key === "fiveHour" && weekGone,
+      outsidePerStep: outsidePerHour / perStepDivisor,
+    }
+  })
+}
 
 /**
  * Forecast both windows for the given accounts.
@@ -470,45 +548,7 @@ export function forecast(
     w: "five" | "week",
     period: number,
   ): Slot[] =>
-    accounts.map((a) => {
-      const q = quotaEntry(quota, a) as
-        | {
-            fiveHour?: {
-              utilization?: number
-              resetsAt?: number
-              status?: string
-            }
-            sevenDay?: {
-              utilization?: number
-              resetsAt?: number
-              status?: string
-            }
-          }
-        | undefined
-      const win = q?.[key]
-      const resetsAt =
-        typeof win?.resetsAt === "number" && win.resetsAt > 0
-          ? win.resetsAt
-          : undefined
-      const turned = resetsAt !== undefined && resetsAt <= now
-      // An account out of WEEKLY quota cannot serve the 5h window either.
-      const weekGone =
-        frac(q?.sevenDay?.utilization) >= 1 &&
-        !(
-          (q?.sevenDay?.resetsAt ?? 0) <= now &&
-          (q?.sevenDay?.resetsAt ?? 0) > 0
-        )
-      const outsidePerHour = burn[a]?.[w]?.pace ?? 0
-      const perStepDivisor = HOUR / STEP_S
-      return {
-        used: turned ? 0 : frac(win?.utilization),
-        ceiling: ceilingOf(a, w),
-        resetsAt: turned ? resetsAt + period : resetsAt,
-        period,
-        blocked: key === "fiveHour" && weekGone,
-        outsidePerStep: outsidePerHour / perStepDivisor,
-      }
-    })
+    poolSlots({ quota, accounts, now, burn, ceilingOf }, key, w, period)
 
   const fiveSlots = slots("fiveHour", "five", FIVE_H)
   const fiveHorizon = Math.max(

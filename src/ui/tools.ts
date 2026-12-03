@@ -67,6 +67,18 @@ import {
 } from "../balance/rotate.ts"
 import { currentUsageIndex, readUsage, summarize } from "../balance/usage.ts"
 import { groupRows } from "../tui/groups.ts"
+import { burnReport, formatBurn } from "../tui/burn.ts"
+import {
+  capacity,
+  formatCapacity,
+  formatWorkReport,
+  workReport,
+} from "../tui/capacity.ts"
+import { appendWork, loadInputs } from "../tui/capacity-data.ts"
+import { resetClock } from "../tui/chip.ts"
+
+const pool = () => listAccounts().map((a) => a.source)
+const clock = (epoch: number) => resetClock(epoch)
 
 const members = () =>
   listAccounts().map((a) => ({ source: a.source, label: a.label }))
@@ -339,6 +351,112 @@ export const claudeAccountsTools = {
       }
 
       return lines.join("\n")
+    },
+  }),
+
+  claude_accounts_burn: tool({
+    description:
+      'How fast a session (and its subagents) is draining the Claude accounts, as a share of one account\'s window per hour (5h and 7d), tokens per hour by model, now vs typical with a trend, and the odds the pool lasts until the reset. scope "all" lists every session active on this machine plus outside load. Read-only.',
+    args: {
+      session: z.string().optional().describe("session id (default: this one)"),
+      include_subsessions: z
+        .boolean()
+        .optional()
+        .describe("count the session's subagents too (default true)"),
+      scope: z
+        .enum(["session", "all"])
+        .optional()
+        .describe('"all" = every active session on this machine'),
+      active_minutes: z
+        .number()
+        .optional()
+        .describe('with scope "all": how recent counts as active (default 30)'),
+    },
+    async execute(args, ctx) {
+      const inp = loadInputs(pool())
+      return formatBurn(
+        burnReport(inp, {
+          session: args.session ?? ctx?.sessionID,
+          includeSub: args.include_subsessions ?? true,
+          scope: args.scope ?? "session",
+          activeMin: args.active_minutes ?? 30,
+        }),
+        clock,
+      )
+    },
+  }),
+
+  claude_accounts_capacity: tool({
+    description:
+      "How many more concurrent subagents per model the Claude pool can carry until the next reset without running dry, at P50/P80/P90 (advice at the configured confidence), given outside and all-session load. Optionally size specific work. Budget only: the dispatcher chooses the model. Read-only.",
+    args: {
+      model: z
+        .string()
+        .optional()
+        .describe("opus, sonnet or haiku (default: all)"),
+      work: z
+        .object({
+          complexity: z
+            .enum(["trivial", "small", "medium", "large"])
+            .optional(),
+          est_input_tokens: z.number().optional(),
+          est_output_tokens: z.number().optional(),
+          agent: z.string().optional().describe("agent type, e.g. general"),
+        })
+        .optional(),
+    },
+    async execute(args) {
+      const w = args.work
+      const c = capacity(loadInputs(pool()), {
+        confidence: getConfig().capacityConfidence,
+        ...(args.model ? { model: args.model } : {}),
+        ...(w
+          ? {
+              work: {
+                ...(w.complexity ? { complexity: w.complexity } : {}),
+                ...(w.est_input_tokens !== undefined
+                  ? { estIn: w.est_input_tokens }
+                  : {}),
+                ...(w.est_output_tokens !== undefined
+                  ? { estOut: w.est_output_tokens }
+                  : {}),
+                ...(w.agent ? { agent: w.agent } : {}),
+              },
+            }
+          : {}),
+      })
+      return formatCapacity(c, clock)
+    },
+  }),
+
+  claude_accounts_work_report: tool({
+    description:
+      "At the end of a piece of work or a subagent: its tokens in and out, the utilisation it used, its burn rate, and whether the pool's pace rose or fell since it started. Also stored as a training sample for the capacity advice; pass the work's complexity and estimates to make the sample count.",
+    args: {
+      session: z.string().optional().describe("session id (default: this one)"),
+      include_subsessions: z.boolean().optional().describe("default true"),
+      complexity: z.enum(["trivial", "small", "medium", "large"]).optional(),
+      est_input_tokens: z.number().optional(),
+      est_output_tokens: z.number().optional(),
+      agent: z.string().optional(),
+    },
+    async execute(args, ctx) {
+      const id = args.session ?? ctx?.sessionID
+      if (!id) return "No session to report on."
+      const inp = loadInputs(pool())
+      const r = workReport(inp, id, args.include_subsessions ?? true, {
+        ...(args.complexity ? { complexity: args.complexity } : {}),
+        ...(args.est_input_tokens !== undefined
+          ? { estIn: args.est_input_tokens }
+          : {}),
+        ...(args.est_output_tokens !== undefined
+          ? { estOut: args.est_output_tokens }
+          : {}),
+        ...(args.agent ? { agent: args.agent } : {}),
+      })
+      if (!r) return `No requests recorded for ${id}.`
+      appendWork(r.record)
+      return formatWorkReport(r, r.sessions)
     },
   }),
 }

@@ -54,6 +54,14 @@ export type RequestEvent = {
    */
   session?: string
   /**
+   * The session that spawned `session`, when it is a subagent. Absent for a
+   * root session and for every row written before this field existed, so a
+   * reader must read absence as "root or unknown", never as "subagent".
+   */
+  parent?: string
+  /** The agent that made the request (OpenCode's agent name), when the chat hook gave one. */
+  agent?: string
+  /**
    * Token counts parsed from the response, when the usage tap saw them.
    *
    * Optional because every event written before the tap existed lacks them,

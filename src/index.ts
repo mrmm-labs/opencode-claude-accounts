@@ -63,6 +63,7 @@ import { SYSTEM_IDENTITY, transformResponseStream } from "./transforms.ts"
 import { pinAgentModel, prepareBody } from "./request-body.ts"
 import { trimPrompt } from "./prompt-trim.ts"
 import { newHookStats, runBefore, runResponse } from "./hooks.ts"
+import { spawnWarning } from "./ui/capacity-warn.ts"
 import {
   costUsd,
   Exporter,
@@ -833,6 +834,56 @@ const plugin: PluginWithOptions = async (
     }
   }
 
+  // A session this process never saw created (it started before the plugin, or
+  // another process made it) has no parent in the tracer. Ask OpenCode once, in
+  // the background: the request path must not wait for it, and a later row
+  // carries the parent.
+  const looked = new Set<string>()
+  const lookupParent = (id: string) => {
+    if (tracer.meta.get(id)?.parent !== undefined || looked.has(id)) return
+    looked.add(id)
+    const get = (
+      client as {
+        session?: {
+          get?: (o: { path: { id: string } }) => Promise<unknown>
+        }
+      }
+    ).session?.get
+    if (!get) return
+    void get
+      .call(client.session, { path: { id } })
+      .then((res) => {
+        const data = (res as { data?: { parentID?: unknown } } | undefined)
+          ?.data
+        if (typeof data?.parentID === "string") meta(id).parent = data.parentID
+      })
+      .catch(() => {})
+  }
+
+  const checked = new Set<string>()
+  const warnIfOverAdvice = (id: string, model: string | undefined) => {
+    try {
+      if (!getConfig().capacityWarn || !model || checked.has(id)) return
+      if (!tracer.meta.get(id)?.parent) return
+      checked.add(id)
+      const w = spawnWarning(id, model, Date.now())
+      if (!w) return
+      log("capacity_warning", { sessionID: id, model, message: w.message })
+      void client.tui
+        .showToast({
+          body: {
+            title: w.title,
+            message: w.message,
+            variant: "warning",
+            duration: 12_000,
+          },
+        })
+        .catch(() => {})
+    } catch {
+      // Advice must never break a request.
+    }
+  }
+
   return {
     ...(registeredTools ? { tool: registeredTools } : {}),
 
@@ -895,6 +946,8 @@ const plugin: PluginWithOptions = async (
       }
       if (input.agent) output.headers[AGENT_HEADER] = input.agent
       if (input.agent) meta(input.sessionID).agent = input.agent
+      lookupParent(input.sessionID)
+      warnIfOverAdvice(input.sessionID, input.model?.id)
       log("chat_headers", {
         sessionID: input.sessionID,
         agent: input.agent,
@@ -1633,6 +1686,10 @@ const plugin: PluginWithOptions = async (
                 account,
                 model: modelId,
                 ...(ocSessionId ? { session: ocSessionId } : {}),
+                ...(ocSessionId && tracer.meta.get(ocSessionId)?.parent
+                  ? { parent: tracer.meta.get(ocSessionId)?.parent }
+                  : {}),
+                ...(agent ? { agent } : {}),
                 status: response.status,
                 duration_ms: Date.now() - startedAt,
                 ...(u5 !== undefined ? { utilization_5h: u5 } : {}),
