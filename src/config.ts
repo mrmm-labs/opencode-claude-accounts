@@ -813,7 +813,7 @@ export const DEFAULT_CONFIG: ClaudeAuthConfig = {
   promptTrim: {},
   // Same as transforms.ts DEFAULT_VOLATILE_SYSTEM_PREFIXES (a test pins it);
   // not imported, as that module spawns `claude --version` on load.
-  volatileSystemPrefixes: ["=== ", "<claude-mem-context>"],
+  volatileSystemPrefixes: ["=== ", "<claude-mem-context>", "⏸ "],
   otel: { endpoint: "" },
   retryPrefillError: false,
   captureRequests: "off",

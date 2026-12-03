@@ -230,6 +230,7 @@ export function transformBody(
 export const DEFAULT_VOLATILE_SYSTEM_PREFIXES: readonly string[] = [
   "=== ",
   "<claude-mem-context>",
+  "⏸ ",
 ]
 
 /** The same rewrite as `transformBody`, in place on an already-parsed body. */

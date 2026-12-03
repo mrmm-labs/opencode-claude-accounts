@@ -1276,6 +1276,19 @@ describe("volatile system tail", () => {
     assert.ok(last[last.length - 1]!.text.includes("<claude-mem-context>"))
   })
 
+  it("keeps the pending-approvals banner out of the cached prefix", () => {
+    const out = run(
+      body([
+        ...stable,
+        { type: "text", text: "⏸ 3 approval(s) pending — newest x" },
+      ]),
+    )
+    const first = out.messages[0]!.content as Array<{ text: string }>
+    assert.ok(!first.some((b) => b.text.includes("approval(s) pending")))
+    const last = out.messages[2]!.content as Array<{ text: string }>
+    assert.ok(last[last.length - 1]!.text.startsWith("⏸ "))
+  })
+
   it("turns a string last message into blocks so the tail stays separate", () => {
     const out = run(
       body([...stable, injected], [{ role: "user", content: "only" }]),

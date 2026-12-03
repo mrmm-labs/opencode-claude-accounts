@@ -1194,7 +1194,7 @@ ignored, starts with one of these prefixes:
 // ~/.config/opencode/claude-auth.jsonc
 {
   // Default. [] moves everything to the first message, as before.
-  "volatileSystemPrefixes": ["=== ", "<claude-mem-context>"],
+  "volatileSystemPrefixes": ["=== ", "<claude-mem-context>", "⏸ "],
 }
 ```
 
