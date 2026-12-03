@@ -1,4 +1,4 @@
-.PHONY: build test test-models lint fix format clean intercept intercept-all intercept-update validate-oauth validate-oauth-dry
+.PHONY: graph hooks build test test-models lint fix format clean intercept intercept-all intercept-update validate-oauth validate-oauth-dry
 
 build:
 	pnpm run build
@@ -35,5 +35,11 @@ validate-oauth: build  ## Run live OAuth refresh (rotates token, writes back)
 
 validate-oauth-dry: build  ## Dry-run OAuth refresh (no network request)
 	pnpm run validate:oauth -- --dry-run
+
+graph:  ## Refresh the knowledge graph (graphify-out/)
+	pnpm run graph
+
+hooks:  ## Refresh the graph after every merge
+	git config core.hooksPath .githooks
 
 all: lint build test

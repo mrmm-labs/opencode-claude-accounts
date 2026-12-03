@@ -8,6 +8,8 @@ dist/
 docs/*
 !docs/adr/
 !docs/architecture.md
+!docs/state-machines/
+!docs/workflows/
 
 # derived knowledge graph — rebuild with `graphify update .`
 graphify-out/
