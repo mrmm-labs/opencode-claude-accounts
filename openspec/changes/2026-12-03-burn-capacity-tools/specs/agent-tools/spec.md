@@ -2,7 +2,12 @@
 
 ### Requirement: Burn tool
 
-`claude_accounts_burn` SHALL report, read-only, the burn rate of a session (default the current one, with its subsessions unless told otherwise) as a share of an account window per hour for 5h and 7d, tokens per hour by model, now against typical with a trend, and the probability and time to exhaustion (P10, P50, P90) of the pool at the pace of everyone together. With `scope: "all"` it SHALL list every session active on this machine in the last N minutes with its subtree count, and the outside burn.
+`claude_accounts_burn` SHALL report, read-only, how fast a session and its subsessions drain the pool, and whether the pool lasts until the reset.
+
+#### Scenario: Report contents
+
+- **WHEN** the tool runs for a session
+- **THEN** it reports the share of an account window burned per hour (5h and 7d), tokens per hour by model, now against typical with a trend, and the time to exhaustion at P10, P50 and P90
 
 #### Scenario: Session with subagents
 
@@ -28,6 +33,11 @@
 
 - **WHEN** the tool runs twice on the same data
 - **THEN** every figure is identical
+
+#### Scenario: All sessions
+
+- **WHEN** `scope` is `all`
+- **THEN** it lists every session active in the last N minutes with its subtree count, and the outside burn
 
 #### Scenario: Two processes
 
