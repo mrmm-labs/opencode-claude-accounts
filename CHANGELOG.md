@@ -35,6 +35,19 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.3.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.2.0...v5.3.0) (2026-12-03)
+
+
+### Features
+
+* **capacity:** burn and subagent capacity tools for dispatchers ([#50](https://github.com/mrmm-labs/opencode-claude-accounts/issues/50)) ([4067d35](https://github.com/mrmm-labs/opencode-claude-accounts/commit/4067d35ec968d0f7b404256f83541d688d4b1be1))
+* **tui:** burn KPI section, today's spend against the same hours of the last 7 days ([#47](https://github.com/mrmm-labs/opencode-claude-accounts/issues/47)) ([ecde672](https://github.com/mrmm-labs/opencode-claude-accounts/commit/ecde672c07e811d9c786a59793795c3c5fcc8040))
+
+
+### Bug Fixes
+
+* treat pending-approvals banner as volatile system text ([#52](https://github.com/mrmm-labs/opencode-claude-accounts/issues/52)) ([666a872](https://github.com/mrmm-labs/opencode-claude-accounts/commit/666a872df8ff736c41cf4d32cc286d1ddb2c5197))
+
 ## [5.2.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.1.1...v5.2.0) (2026-12-01)
 
 
