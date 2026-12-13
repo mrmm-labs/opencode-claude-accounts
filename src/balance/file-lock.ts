@@ -8,11 +8,19 @@
  *
  * Never blocks for long and never throws: after `waitMs` the work runs
  * unlocked, because a missed update is cheaper than a stalled request. A lock
- * left by a dead process, or older than LOCK_STALE_MS, is taken over.
+ * left by a dead process, or older than LOCK_STALE_MS (by its recorded time, or
+ * by file mtime when it holds no readable owner), is taken over.
  */
-import { closeSync, openSync, readFileSync, rmSync, writeSync } from "node:fs"
+import {
+  closeSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from "node:fs"
 
-import { isStale, type LockInfo } from "../refresh-lock.ts"
+import { isStale, LOCK_STALE_MS, type LockInfo } from "../refresh-lock.ts"
 
 const pause = new Int32Array(new SharedArrayBuffer(4))
 
@@ -33,8 +41,18 @@ export function withFileLock<T>(path: string, fn: () => T, waitMs = 500): T {
       try {
         info = JSON.parse(readFileSync(lock, "utf8")) as LockInfo
       } catch {}
-      // A lock with no readable owner may be mid-write; only age clears it.
-      if (info && isStale(info) && info.pid !== process.pid) {
+      // A lock with no readable owner may be mid-write; only its file age
+      // clears it, or an empty leftover is waited on at every call, forever.
+      let stale = false
+      if (info) stale = isStale(info) && info.pid !== process.pid
+      else {
+        try {
+          stale = Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS
+        } catch {
+          // lock vanished between read and stat: the next open decides
+        }
+      }
+      if (stale) {
         rmSync(lock, { force: true })
         continue
       }
