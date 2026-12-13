@@ -1,9 +1,16 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
 
+import { LOCK_STALE_MS } from "../refresh-lock.ts"
 import { withFileLock } from "./file-lock.ts"
 import { readIdentityCache } from "./identity.ts"
 
@@ -27,6 +34,34 @@ describe("withFileLock", () => {
     withFileLock(p, () => undefined, 2_000)
     assert.ok(Date.now() - t0 < 1_000)
     assert.equal(existsSync(`${p}.lock`), false)
+  })
+
+  // Regression: an empty lock has no owner to judge, so it was waited on to the
+  // deadline on every call, forever, blocking the main thread.
+  it("takes over an unreadable lock once its mtime is stale", () => {
+    const p = join(mkdtempSync(join(tmpdir(), "fl-")), "f.json")
+    writeFileSync(`${p}.lock`, "")
+    const old = new Date(Date.now() - LOCK_STALE_MS - 1_000)
+    utimesSync(`${p}.lock`, old, old)
+    let sawLock = false
+    const t0 = Date.now()
+    withFileLock(
+      p,
+      () => (sawLock = readFileSync(`${p}.lock`, "utf8").includes("pid")),
+      2_000,
+    )
+    assert.ok(Date.now() - t0 < 1_000)
+    assert.equal(sawLock, true, "fn ran under our own lock")
+    assert.equal(existsSync(`${p}.lock`), false)
+  })
+
+  it("still waits on a fresh unreadable lock (may be mid-write)", () => {
+    const p = join(mkdtempSync(join(tmpdir(), "fl-")), "f.json")
+    writeFileSync(`${p}.lock`, "{")
+    const t0 = Date.now()
+    withFileLock(p, () => undefined, 100)
+    assert.ok(Date.now() - t0 >= 100)
+    assert.equal(existsSync(`${p}.lock`), true, "fresh lock left alone")
   })
 
   it("gives up waiting on a live holder and runs anyway", () => {
