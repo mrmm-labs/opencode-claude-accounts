@@ -6,9 +6,6 @@
  * code does not have, when a backticked `name()` no longer exists in src/, when an index
  * does not link a page, when AGENTS.md loses the pointers, or when a `file:line` cite
  * points past the end of its file.
- *
- * shortcut: cites are checked for existence and range, not content, so a cite shifted by an
- * edit still passes while it stays inside the file; upgrade to symbol cites if that bites.
  */
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"

@@ -54,7 +54,6 @@ export function readWork(
   return out
 }
 
-/** shortcut: never rotated, one small line per finished piece of work; rotate like usage.jsonl if it ever grows. */
 export function appendWork(w: WorkRecord, path: string = workPath()): void {
   try {
     const dir = dirname(path)

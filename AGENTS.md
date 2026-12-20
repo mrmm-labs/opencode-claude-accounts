@@ -98,9 +98,10 @@ The engines, the shared state files and the request flow are drawn in
 ## 7. Checks
 
 ```bash
-pnpm lint             # oxlint + oxfmt + check:structure
+pnpm lint             # oxlint + oxfmt + check:structure + check:excuses
 pnpm test             # unit tests
 pnpm check:structure  # the rules on this page
+pnpm check:excuses    # no comment excusing a cut corner; limits go in docs/LIMITS.md
 pnpm build            # dist/ — OpenCode loads this, not src/
 ```
 

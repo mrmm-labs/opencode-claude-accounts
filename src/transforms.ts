@@ -189,7 +189,6 @@ export type TransformTarget = {
   model?: string
   system?: SystemEntry[]
   thinking?: Record<string, unknown>
-  // eslint-disable-next-line @typescript-eslint/naming-convention
   output_config?: Record<string, unknown>
   tools?: Array<
     { name?: string; input_schema?: Record<string, unknown> } & Record<

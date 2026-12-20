@@ -63,7 +63,6 @@ export function resolveContextEditing(
 
 type MessageBody = {
   tools?: unknown
-  // eslint-disable-next-line @typescript-eslint/naming-convention
   context_management?: unknown
 } & Record<string, unknown>
 

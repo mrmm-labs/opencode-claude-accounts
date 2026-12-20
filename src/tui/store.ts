@@ -46,8 +46,6 @@ export function readStore(
       "where json_extract(m.data,'$.role') = 'assistant' and m.time_created > ? group by s.id",
   ).filter((s) => !seen.has(s.id))
   const sessions = [...v1, ...v2]
-  // shortcut: a full scan, ~1-2 s on a busy store; scan incrementally by rowid if the
-  // pause on refresh is noticed.
   const calls = [
     ...safe<ToolCall>(
       "select json_extract(data,'$.tool') as tool, json_extract(data,'$.state.input.command') as command, " +

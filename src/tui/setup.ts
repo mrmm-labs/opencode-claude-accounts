@@ -83,8 +83,6 @@ export function scanSetup(
         : join(base, p)
 
   // AGENTS.md: the global one, then the nearest AGENTS.md (else CLAUDE.md) per level.
-  // shortcut: mirrors OpenCode's lookup by hand; read the resolved list from the server
-  // if it ever drifts from this.
   const agentsMd: string[] = []
   if (existsSync(join(globalDir, "AGENTS.md")))
     agentsMd.push(join(globalDir, "AGENTS.md"))

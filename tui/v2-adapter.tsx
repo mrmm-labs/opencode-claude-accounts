@@ -36,14 +36,12 @@ type Row = {
 
 const MARK = Symbol.for("claude-auth.v1-dialog")
 type Kind = "select" | "prompt" | "confirm"
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Props = Record<string, any>
 
 const marker = (kind: Kind) => (props: Props) =>
   ({ [MARK]: kind, props }) as unknown as never
 
 // V2 theme leaves may be a colour or a { base, ... } state set.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const color = (value: any) =>
   value && typeof value === "object" && "base" in value ? value.base : value
 
@@ -61,7 +59,6 @@ function adapt(ctx: Context): TuiPluginApi {
   const replace = (render: () => unknown, onClose?: () => void) => {
     const mine = ++generation
     const current = () => mine === generation
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const element = render() as any
     const kind = element?.[MARK] as Kind | undefined
     if (!kind) {
@@ -139,7 +136,6 @@ function adapt(ctx: Context): TuiPluginApi {
       })
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const theme = ctx.theme as any
 
   // V1 read sessions as messages + separate parts; V2 keeps tool calls inside the
@@ -148,13 +144,11 @@ function adapt(ctx: Context): TuiPluginApi {
   // `part()`, which V1 callers use right after `messages()`.
   const toolParts = new Map<string, unknown[]>()
   const requested = new Set<string>()
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const v1Message = (m: any) => {
     if (m?.type !== "assistant")
       return { id: m?.id, role: m?.type === "user" ? "user" : String(m?.type) }
     toolParts.set(
       m.id,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (m.content ?? [])
         .filter((c: any) => c?.type === "tool")
         .map((c: any) => ({
@@ -164,8 +158,7 @@ function adapt(ctx: Context): TuiPluginApi {
             status: c.state?.status,
             input: c.state?.input ?? {},
             output: Array.isArray(c.state?.content)
-              ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                c.state.content
+              ? c.state.content
                   .map((x: any) => (x?.type === "text" ? x.text : ""))
                   .join("")
               : "",
@@ -193,7 +186,6 @@ function adapt(ctx: Context): TuiPluginApi {
     part: (messageID: string) => toolParts.get(messageID) ?? [],
     path: {
       get directory() {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         return (ctx.location as any)?.directory ?? process.cwd()
       },
     },
