@@ -76,8 +76,6 @@ export function traffic(calls: ToolCall[], topN = 5): Traffic {
   let carried = 0
   for (const c of calls) {
     const t = tok(c.outBytes)
-    // shortcut: assumes the output stays in context for every later turn; compaction
-    // prunes old outputs, so this overstates long sessions. Use compaction times if it matters.
     const k = t * (c.laterTurns ?? 0)
     tokens += t
     carried += k

@@ -8,6 +8,7 @@ dist/
 docs/*
 !docs/adr/
 !docs/architecture.md
+!docs/LIMITS.md
 !docs/state-machines/
 !docs/workflows/
 

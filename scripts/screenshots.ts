@@ -192,8 +192,7 @@ const TH = { warnAt: 0.9, weeklyWarnAt: 0.85 }
 
 /**
  * The sidebar block as the TUI lays it out: title, mode, then each group with
- * its accounts hanging off it. shortcut: mirrors the tree layout in
- * claude-auth-tui.tsx by hand; lift it into chip.ts if the two ever drift.
+ * its accounts hanging off it.
  */
 function sidebar(): Line[] {
   const view = sidebarLines({
@@ -308,7 +307,7 @@ function picker(): Line[] {
   return lines
 }
 
-/** shortcut: the account block of the tool's output, rebuilt from the same helpers. */
+/** The account block of the tool's output, rebuilt from the same helpers. */
 function status(): Line[] {
   const lines: Line[] = [
     [{ t: "serving now: s2 (Team 2) \u2014 bound to this session", c: "text" }],

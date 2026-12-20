@@ -169,7 +169,6 @@ export function applyAccountLabelToConfig(
  */
 export function getAccountLabelPlacement(): AccountLabelPlacement {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getConfig } = require("./config.ts") as {
       getConfig: () => { accountLabel: AccountLabelPlacement }
     }
