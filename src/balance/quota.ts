@@ -216,16 +216,45 @@ export function formatDuration(seconds: number): string {
   return remH ? `${d}d${remH}h` : `${d}d`
 }
 
-/** The window that matters: the server's representative claim, else the fuller. */
-export function bindingWindow(q: AccountQuota): QuotaWindow | undefined {
-  if (q.representative === "seven_day" && q.sevenDay) return q.sevenDay
-  if (q.representative === "five_hour" && q.fiveHour) return q.fiveHour
-  if (q.fiveHour && q.sevenDay) {
-    return q.sevenDay.utilization > q.fiveHour.utilization
-      ? q.sevenDay
-      : q.fiveHour
+/** A window whose reset time has passed describes a window that no longer exists. */
+const turnedOver = (w: QuotaWindow | undefined, now: number): boolean =>
+  w?.resetsAt !== undefined && w.resetsAt > 0 && w.resetsAt <= now
+
+/** True when either window of this reading has already reset. */
+export function hasPassedReset(
+  q: AccountQuota,
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return turnedOver(q.fiveHour, now) || turnedOver(q.sevenDay, now)
+}
+
+function pickBinding(
+  fiveHour: QuotaWindow | undefined,
+  sevenDay: QuotaWindow | undefined,
+  representative: string | undefined,
+): QuotaWindow | undefined {
+  if (representative === "seven_day" && sevenDay) return sevenDay
+  if (representative === "five_hour" && fiveHour) return fiveHour
+  if (fiveHour && sevenDay) {
+    return sevenDay.utilization > fiveHour.utilization ? sevenDay : fiveHour
   }
-  return q.fiveHour ?? q.sevenDay
+  return fiveHour ?? sevenDay
+}
+
+/**
+ * The window that matters: the server's representative claim, else the fuller.
+ * A window already past its reset never binds while a live one exists; when
+ * both have reset the old pick is kept, and readers treat it as 0.
+ */
+export function bindingWindow(
+  q: AccountQuota,
+  now: number = Math.floor(Date.now() / 1000),
+): QuotaWindow | undefined {
+  const five = turnedOver(q.fiveHour, now) ? undefined : q.fiveHour
+  const seven = turnedOver(q.sevenDay, now) ? undefined : q.sevenDay
+  if (!five && !seven)
+    return pickBinding(q.fiveHour, q.sevenDay, q.representative)
+  return pickBinding(five, seven, q.representative)
 }
 
 /**
@@ -241,7 +270,7 @@ export function formatQuotaPrefix(
 ): string {
   if (!quota) return ""
   if (quota.loginExpired) return "[login expired]"
-  const w = bindingWindow(quota)
+  const w = bindingWindow(quota, now)
   if (!w) return ""
 
   const expired = w.resetsAt !== undefined && w.resetsAt <= now
@@ -698,8 +727,15 @@ export async function refreshQuotas(
     // header carries no extra-usage or limits data at all. Judging the probe
     // by age alone meant the busiest account could never acquire the only
     // fields the probe exists to fetch.
+    // A flagged login or a window past its reset is a reading to replace, not
+    // to keep: the probe is what proves the login is back.
     const held = quotaForAccount(account.source, cache, now(), maxAgeSeconds)
-    if (held && held.extra !== undefined) {
+    if (
+      held &&
+      held.extra !== undefined &&
+      !held.loginExpired &&
+      !hasPassedReset(held, now())
+    ) {
       result.skipped++
       continue
     }

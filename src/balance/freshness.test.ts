@@ -31,7 +31,8 @@ const account = (source: string, c: ClaudeCredentials): ClaudeAccount => ({
 
 function okFetch(calls: string[]): typeof fetch {
   return (async (_url: string, init?: RequestInit) => {
-    calls.push((init?.headers as Record<string, string>).authorization ?? "")
+    const headers = (init?.headers ?? {}) as Record<string, string>
+    calls.push(headers.authorization ?? "")
     return {
       status: 200,
       headers: new Headers(),

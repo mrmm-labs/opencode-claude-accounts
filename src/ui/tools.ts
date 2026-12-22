@@ -54,6 +54,8 @@ import {
   quotaEntry,
   readQuotaCache,
 } from "../balance/quota.ts"
+import { quotaAge, recoverLogins } from "../balance/freshness.ts"
+import { refreshAccount } from "../keychain.ts"
 import {
   cacheAccountLines,
   cacheSessionLines,
@@ -112,6 +114,11 @@ export const claudeAccountsTools = {
       const selection = loadPersistedAccountSource()
       const { cfg, preset } = resolveActiveConfig(getConfig(), selection)
       const active = getActiveAccount()
+      // A re-login is invisible to the flag until the Keychain is read again.
+      await recoverLogins({
+        accounts: listAccounts,
+        read: (a) => refreshAccount(a.source, a.configDir),
+      })
       const quota = readQuotaCache()
       const overrideOn = ctx?.sessionID ? reserveAllowed(ctx.sessionID) : false
 
@@ -183,7 +190,12 @@ export const claudeAccountsTools = {
         lines.push(
           `  ${m.source === servingSource ? "*" : " "} ${accountKey(m.source).padEnd(16)} ${nameOf(m.source, m.label).padEnd(32)} ${(formatQuotaPrefix(quotaEntry(quota, m.source)) || "[no reading]").padEnd(16)} ${verdict}${ceilingLabel(accountKey(m.source))}`,
         )
-        const detail = accountDetail(quota, m.source, identities[m.source])
+        const detail = [
+          quotaAge(quotaEntry(quota, m.source)),
+          accountDetail(quota, m.source, identities[m.source]),
+        ]
+          .filter(Boolean)
+          .join(" · ")
         if (detail) lines.push(`      ${detail}`)
       }
 

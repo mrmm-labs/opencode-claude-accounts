@@ -273,10 +273,21 @@ describe("formatQuotaPrefix", () => {
     assert.equal(formatQuotaPrefix(q, OBSERVED), "[22% 2h]")
   })
 
-  it("reports 0% once the window has reset rather than a stale figure", () => {
-    const q = parseQuotaHeaders(REAL_HEADERS, OBSERVED)
+  it("reports 0% once the only window has reset rather than a stale figure", () => {
+    const q = parseQuotaHeaders(
+      {
+        "anthropic-ratelimit-unified-5h-utilization": "1.0",
+        "anthropic-ratelimit-unified-5h-reset": "1785167400",
+      },
+      OBSERVED,
+    )
     // Well past the 5h reset: the old 100% would be actively misleading.
     assert.equal(formatQuotaPrefix(q, 1785167400 + 60), "[0%]")
+  })
+
+  it("shows the live window once the other has reset", () => {
+    const q = parseQuotaHeaders(REAL_HEADERS, OBSERVED)
+    assert.equal(formatQuotaPrefix(q, 1785167400 + 60), "[92% 12h09m]")
   })
 
   it("omits the timer when no reset is known", () => {
