@@ -9,6 +9,7 @@ import {
   forecast,
   forecastLines,
   forecastSummaryRows,
+  learnSpanRatio,
   outsideBurn,
   recentRate,
   simulate,
@@ -53,7 +54,53 @@ describe("activeHours", () => {
   })
 })
 
+describe("learnSpanRatio", () => {
+  // 0.001 of the window per 100 tokens, read through a gauge that ticks 1%.
+  const ticks = (n: number, from = 0.2) =>
+    Array.from({ length: n }, (_, i) => ({
+      account: "a",
+      at: at((n - i) * 10),
+      cacheRead: 100,
+      u7: Math.floor((from + i * 0.001) * 100 + 1e-9) / 100,
+    }))
+
+  it("reads a ratio a per-bucket learner cannot: ticks are rarer than buckets", () => {
+    const k = learnSpanRatio(ticks(400), "u7", 0.03)
+    assert.ok(k !== undefined && Math.abs(k / 1e-5 - 1) < 0.2, `k=${k}`)
+  })
+
+  it("needs enough spans, and ignores a rise where nothing was sent", () => {
+    assert.equal(learnSpanRatio(ticks(60), "u7", 0.03), undefined)
+    const idle = ticks(400).map((s, i) =>
+      i % 2 ? { ...s, cacheRead: 0, u7: s.u7 + 0.01 } : s,
+    )
+    const k = learnSpanRatio(idle, "u7", 0.03)
+    assert.ok(k === undefined || k < 1.2e-5 * 2, `k=${k}`)
+  })
+
+  it("drops the span a reset cuts", () => {
+    const xs = ticks(400)
+    const cut = xs.map((s, i) => (i === 200 ? { ...s, u7: 0.01 } : s))
+    const k = learnSpanRatio(cut, "u7", 0.03)
+    assert.ok(k !== undefined && Math.abs(k / 1e-5 - 1) < 0.25, `k=${k}`)
+  })
+})
+
 describe("simulate", () => {
+  it("steps coarsely and stops a burst when it ends", () => {
+    const slots = [{ used: 0, period: 604800, blocked: false }]
+    const never = simulate(slots, 0, NOW, NOW + 86400, undefined, {
+      stepS: 3600,
+      burst: { pace: 0.01, until: NOW + 3600 * 5 },
+    })
+    assert.equal(never, undefined) // 5h x 1%/h = 5%
+    const runs = simulate(slots, 0, NOW, NOW + 86400, undefined, {
+      stepS: 3600,
+      burst: { pace: 0.5, until: NOW + 3600 * 5 },
+    })
+    assert.ok(runs !== undefined && runs - NOW <= 3 * 3600, `${runs}`)
+  })
+
   it("runs out when the pace outruns the room before any reset", () => {
     const out = simulate(
       [{ used: 0.5, period: 18000, blocked: false }],

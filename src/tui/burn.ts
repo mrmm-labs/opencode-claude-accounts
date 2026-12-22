@@ -29,10 +29,14 @@
  *    passes if no account runs dry before the horizon.
  *  - Horizon: the latest 5h reset among usable accounts, no sooner than 30
  *    minutes and no later than 5 hours ahead.
+ *  - The weekly window is simulated apart, to the weekly reset (weekly.ts),
+ *    and its ratio is learned from the 8-day samples: the 7d gauge ticks 1%
+ *    at a time, which the two-hour request log cannot resolve.
  */
 import { costUsd } from "../otel.ts"
 import {
   formatDuration,
+  quotaEntry,
   type QuotaCache,
   type UsageEvent,
 } from "../balance/index.ts"
@@ -40,13 +44,21 @@ import {
   burnHistory,
   forecast,
   learnRatio,
+  learnSpanRatio,
   median,
   outsideBurn,
   poolSlots,
   simulate,
   type Forecast,
   type PaceSample,
+  type Slot,
 } from "./forecast.ts"
+import {
+  weekExhaust,
+  weekHorizon,
+  weeklyAccount,
+  type WeeklyAccount,
+} from "./weekly.ts"
 
 export type Family = "haiku" | "sonnet" | "opus" | "other"
 export const familyOf = (model: string): Family =>
@@ -123,6 +135,8 @@ const HOLT = { alpha: 0.3, beta: 0.1, phi: 0.9, ahead: 6 }
 const FLAT_BELOW_PCT = 10
 const MIN_HORIZON_S = 30 * 60
 const MAX_HORIZON_S = 5 * 3600
+/** A 7d ratio is taken over spans of at least this much gauge rise, three 1% ticks. */
+const SPAN_RISE_7D = 0.03
 
 const num = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? v : 0
@@ -229,7 +243,38 @@ function buckets(reqs: Req[]): Bucket[] {
   return [...m.values()].sort((a, b) => a.at - b.at)
 }
 
-export function learnAttribution(reqs: Req[]): Attribution {
+/** USD per token, per account and pool-wide, from the requests: converts a per-token ratio to the per-USD one. */
+function costPerToken(reqs: Req[]): {
+  by: Map<string, number>
+  pool: number
+} {
+  const sum = new Map<string, { cost: number; tokens: number }>()
+  let cost = 0
+  let tokens = 0
+  for (const r of reqs) {
+    const s = sum.get(r.account) ?? { cost: 0, tokens: 0 }
+    s.cost += r.cost
+    s.tokens += tokensOf(r)
+    sum.set(r.account, s)
+    cost += r.cost
+    tokens += tokensOf(r)
+  }
+  return {
+    by: new Map(
+      [...sum].map(([a, s]) => [a, s.tokens > 0 ? s.cost / s.tokens : 0]),
+    ),
+    pool: tokens > 0 ? cost / tokens : 0,
+  }
+}
+
+/**
+ * `pace` is the long compact samples. The 7d ratio comes from them when they
+ * resolve one (see learnSpanRatio), and from the request buckets otherwise.
+ */
+export function learnAttribution(
+  reqs: Req[],
+  pace: PaceSample[] = [],
+): Attribution {
   const byAccount = new Map<string, Bucket[]>()
   for (const b of buckets(reqs)) {
     const arr = byAccount.get(b.account) ?? []
@@ -255,6 +300,23 @@ export function learnAttribution(reqs: Req[]): Attribution {
       }
       prev = b.u5
     }
+  }
+  const cpt = costPerToken(reqs)
+  const longByAccount = new Map<string, PaceSample[]>()
+  for (const s of pace) {
+    const arr = longByAccount.get(s.account) ?? []
+    arr.push(s)
+    longByAccount.set(s.account, arr)
+  }
+  for (const [a, rows] of longByAccount) {
+    const k = learnSpanRatio(
+      [...rows].sort((x, y) => x.at - y.at),
+      "u7",
+      SPAN_RISE_7D,
+    )
+    const perToken = rows.every((s) => s.cost === undefined)
+    const price = perToken ? cpt.by.get(a) || cpt.pool : 1
+    if (k !== undefined && price > 0) k7[a] = k / price
   }
   const factor: Attribution["factor"] = {}
   for (const [f, xs] of Object.entries(rel) as [Family, number[]][]) {
@@ -472,11 +534,20 @@ export type Outlook = {
   ours5: number
   ours7: number
   factors: number[]
-  /** False when the pool's weekly gauge could not be simulated. */
+  /** True when at least one pool account has a 7d reading. */
   weekKnown: boolean
   /** Our weekly pace over our 5h pace, from attribution; undefined when unknown. */
   weekRatio?: number
-  run: (extra5: number, extra7: number) => { pOk: number; exhaust: number[] }
+  weekSlots: Slot[]
+  /** Unix seconds the weekly simulation runs to: the latest weekly reset, at most a week out. */
+  weekHorizon: number
+  /** The 5h window: does the pool reach `horizon` with `extra5` more pace per hour. */
+  run: (extra5: number) => { pOk: number; exhaust: number[] }
+  /**
+   * The weekly window, to `weekHorizon`: `extra7` more weekly pace per hour
+   * while the added agents run (until `horizon`), the pool's own pace after.
+   */
+  runWeek: (extra7: number) => { pOk: number; exhaust: number[] }
   series: number[]
 }
 
@@ -499,6 +570,14 @@ export function buildOutlook(inp: Inputs, att: Attribution): Outlook {
   }
   const five = poolSlots(slotIn, "fiveHour", "five", 5 * 3600)
   const week = poolSlots(slotIn, "sevenDay", "week", 7 * 86400)
+  const weekKnown = inp.accounts.some(
+    (a) =>
+      typeof (
+        quotaEntry(inp.quota, a) as
+          | { sevenDay?: { utilization?: unknown } }
+          | undefined
+      )?.sevenDay?.utilization === "number",
+  )
 
   const series = poolSeries(own, inp.nowMs)
   const holtPace = holtAhead(holt(series))
@@ -515,14 +594,15 @@ export function buildOutlook(inp: Inputs, att: Attribution): Outlook {
     Math.max(now + MIN_HORIZON_S, resets.length ? Math.max(...resets) : 0),
   )
   const factors = blockFactors(series, Math.ceil((horizon - now) / 600))
+  const wHorizon = weekHorizon(week, now)
+  const weekFactors = blockFactors(series, Math.ceil((wHorizon - now) / 600))
 
   const w = sessionStats(inp.reqs, undefined, att, inp.nowMs - 7 * 86_400_000)
   const weekRatio = w.u5 > 0 && w.u7 > 0 ? w.u7 / w.u5 : undefined
 
-  const run = (extra5: number, extra7: number) => {
-    const exhaust: number[] = []
-    for (const f of factors) {
-      const t5 =
+  const run = (extra5: number) => {
+    const exhaust = factors.map(
+      (f) =>
         simulate(
           five.map((s) => ({
             ...s,
@@ -531,21 +611,24 @@ export function buildOutlook(inp: Inputs, att: Attribution): Outlook {
           ours5 * f + extra5,
           now,
           horizon,
-        ) ?? Infinity
-      const t7 =
-        weekRatio === undefined
-          ? Infinity
-          : (simulate(
-              week.map((s) => ({
-                ...s,
-                outsidePerStep: (s.outsidePerStep ?? 0) * f,
-              })),
-              ours7 * f + extra7,
-              now,
-              horizon,
-            ) ?? Infinity)
-      exhaust.push(Math.min(t5, t7))
+        ) ?? Infinity,
+    )
+    return {
+      pOk: exhaust.filter((t) => t === Infinity).length / exhaust.length,
+      exhaust,
     }
+  }
+  const runWeek = (extra7: number) => {
+    const exhaust = weekKnown
+      ? weekExhaust(
+          week,
+          ours7,
+          weekFactors,
+          now,
+          wHorizon,
+          extra7 > 0 ? { pace: extra7, until: horizon } : undefined,
+        )
+      : weekFactors.map(() => Infinity)
     return {
       pOk: exhaust.filter((t) => t === Infinity).length / exhaust.length,
       exhaust,
@@ -559,9 +642,12 @@ export function buildOutlook(inp: Inputs, att: Attribution): Outlook {
     ours5,
     ours7,
     factors,
-    weekKnown: weekRatio !== undefined,
+    weekKnown,
     ...(weekRatio !== undefined ? { weekRatio } : {}),
+    weekSlots: week,
+    weekHorizon: wHorizon,
     run,
+    runWeek,
     series,
   }
 }
@@ -609,9 +695,35 @@ export type BurnReport = {
     p10: number
     p50: number
     p90: number
-    weekKnown: boolean
+  }
+  /** The weekly window, simulated to the weekly reset. */
+  weekly: {
+    /** At least one pool account has a 7d reading. */
+    known: boolean
+    now: number
+    horizon: number
+    pOk: number
+    p10: number
+    p50: number
+    p90: number
+    accounts: WeeklyAccount[]
   }
   untrained: boolean
+  /** No 7d ratio learned: the 7d rates read 0. */
+  untrained7: boolean
+}
+
+/** Attributed 7d burn per account over the last hour, share of the window per hour. */
+export function accountRates7(
+  reqs: Req[],
+  att: Attribution,
+  nowMs: number,
+): Map<string, number> {
+  const m = new Map<string, number>()
+  for (const r of reqs)
+    if (r.at >= nowMs - HOUR_MS)
+      m.set(r.account, (m.get(r.account) ?? 0) + attribute(r, att).u7)
+  return m
 }
 
 export function burnReport(
@@ -623,11 +735,13 @@ export function burnReport(
     activeMin?: number
   },
 ): BurnReport {
-  const att = learnAttribution(inp.reqs)
+  const att = learnAttribution(inp.reqs, inp.pace)
   const o = buildOutlook(inp, att)
   const parents = parentMap(inp.reqs)
   const scope = opts.scope ?? "session"
-  const q = o.run(0, 0)
+  const q = o.run(0)
+  const wq = o.runWeek(0)
+  const rates7 = accountRates7(inp.reqs, att, inp.nowMs)
   const own = inp.pace.filter((s) => inp.accounts.includes(s.account))
   const ob = outsideBurn(own, o.now)
   const known = (w: "five" | "week") => {
@@ -648,9 +762,31 @@ export function burnReport(
       p10: quantile(q.exhaust, 0.1),
       p50: quantile(q.exhaust, 0.5),
       p90: quantile(q.exhaust, 0.9),
-      weekKnown: o.weekKnown,
+    },
+    weekly: {
+      known: o.weekKnown,
+      now: o.now,
+      horizon: o.weekHorizon,
+      pOk: wq.pOk,
+      p10: quantile(wq.exhaust, 0.1),
+      p50: quantile(wq.exhaust, 0.5),
+      p90: quantile(wq.exhaust, 0.9),
+      accounts: inp.accounts.flatMap((a, i) =>
+        o.weekKnown && o.weekSlots[i]
+          ? [
+              weeklyAccount(
+                o.weekSlots[i],
+                a,
+                rates7.get(a) ?? 0,
+                ob[a]?.week.pace ?? 0,
+                o.now,
+              ),
+            ]
+          : [],
+      ),
     },
     untrained: att.pool5 === undefined,
+    untrained7: att.pool7 === undefined,
   }
 
   if (scope === "all") {
@@ -721,6 +857,36 @@ export function burnReport(
 }
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
+
+function weeklyLines(
+  wk: BurnReport["weekly"],
+  nameOf: (account: string) => string,
+  clock: (epoch: number) => string,
+): string[] {
+  if (!wk.known)
+    return [
+      "Note: weekly window not simulated (no 7d reading from any pool account).",
+    ]
+  const span = (t: number) => formatDuration(Math.max(0, t - wk.now))
+  const when = (t: number) =>
+    t === Infinity ? `>${span(wk.horizon)}` : span(t)
+  const names = wk.accounts.map((a) => nameOf(a.account))
+  const width = Math.max(0, ...names.map((n) => n.length))
+  return [
+    "",
+    `weekly (7d) window, each account's share used, reset and attributed burn:`,
+    ...wk.accounts.map((a, i) => {
+      const state =
+        a.used >= a.ceiling
+          ? "at its limit"
+          : a.runsOutAt !== undefined
+            ? `runs out in ${span(a.runsOutAt)}`
+            : "lasts to its reset"
+      return `  ${names[i]!.padEnd(width)} 7d ${Math.round(a.used * 100)}%${a.resetsAt ? ` · resets ${clock(a.resetsAt)} (in ${span(a.resetsAt)})` : ""} · ${pct(a.ratePerHour)}/h attributed · ${state}`
+    }),
+    `weekly exhaustion: P10 ${when(wk.p10)} · P50 ${when(wk.p50)} · P90 ${when(wk.p90)}; lasts to the weekly reset ${clock(wk.horizon)} in ${Math.round(wk.pOk * 100)}% of futures`,
+  ]
+}
 const tok = (n: number) =>
   n >= 1e6
     ? `${(n / 1e6).toFixed(1)}M`
@@ -731,6 +897,7 @@ const tok = (n: number) =>
 export function formatBurn(
   r: BurnReport,
   clock: (epoch: number) => string,
+  nameOf: (account: string) => string = (a) => a,
 ): string {
   const now = Math.floor(Date.now() / 1000)
   const when = (t: number) =>
@@ -765,16 +932,17 @@ export function formatBurn(
   lines.push(
     "",
     `pool: ${pct(r.pool.nowPace)}/h now (typical ${pct(r.pool.typicalPace)}/h); reaches reset ${clock(r.pool.horizon)} in ${Math.round(r.pool.pOk * 100)}% of futures`,
-    `time to exhaustion: P10 ${when(r.pool.p10)} · P50 ${when(r.pool.p50)} · P90 ${when(r.pool.p90)}`,
+    `5h window, time to exhaustion: P10 ${when(r.pool.p10)} · P50 ${when(r.pool.p50)} · P90 ${when(r.pool.p90)}`,
     `outside (other machines and clients on the same subscriptions): 5h ${o.five === undefined ? "unknown" : `${pct(o.five)}/h`} · 7d ${o.week === undefined ? "unknown" : `${pct(o.week)}/h`}`,
   )
   if (r.untrained)
     lines.push(
       "Note: too little data to attribute utilisation per token yet; shares read 0.",
     )
-  if (!r.pool.weekKnown)
+  lines.push(...weeklyLines(r.weekly, nameOf, clock))
+  if (r.weekly.known && r.untrained7)
     lines.push(
-      "Note: weekly window not simulated (no attributed 7d ratio yet).",
+      "Note: no 7d ratio learned yet; attributed 7d rates read 0 (the pool's weekly exhaustion still follows the gauge).",
     )
   return lines.join("\n")
 }

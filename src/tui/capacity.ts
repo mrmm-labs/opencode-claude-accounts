@@ -237,15 +237,39 @@ export function agentDemand(
   }
 }
 
-/** The largest fleet that reaches the horizon in at least a share q of scenarios. */
-export function safeCount(o: Outlook, perAgent: number, q: number): number {
-  let n = 0
-  for (let k = 1; k <= CAPACITY_MAX; k++) {
-    const r = o.run(k * perAgent, k * perAgent * (o.weekRatio ?? 0))
-    if (r.pOk < q) break
-    n = k
+/** The window that limits a fleet; "none" when both allow the largest fleet searched. */
+export type Binding = "5h" | "7d" | "both" | "none"
+
+export function bindingOf(five: number, week: number): Binding {
+  if (five === week) return five >= CAPACITY_MAX ? "none" : "both"
+  return five < week ? "5h" : "7d"
+}
+
+/**
+ * The largest fleet each window carries in at least a share q of scenarios, and
+ * the smaller of the two. An agent's weekly burn is its 5h burn times the
+ * learned weekly ratio, for as long as the 5h horizon.
+ */
+export function safeCount(
+  o: Outlook,
+  perAgent: number,
+  q: number,
+): { n: number; five: number; week: number } {
+  const largest = (pOk: (k: number) => number) => {
+    let n = 0
+    for (let k = 1; k <= CAPACITY_MAX; k++) {
+      if (pOk(k) < q) break
+      n = k
+    }
+    return n
   }
-  return o.run(0, 0).pOk >= q ? n : 0
+  const ratio = o.weekRatio ?? 0
+  const five = o.run(0).pOk >= q ? largest((k) => o.run(k * perAgent).pOk) : 0
+  const week =
+    o.runWeek(0).pOk >= q
+      ? largest((k) => o.runWeek(k * perAgent * ratio).pOk)
+      : 0
+  return { n: Math.min(five, week), five, week }
 }
 
 export type ModelCapacity = {
@@ -254,6 +278,9 @@ export type ModelCapacity = {
   pace: number
   total?: number
   safe: { p50: number; p80: number; p90: number; at: number }
+  /** The window that sets `safe.at`, and what each window alone would carry. */
+  binds: Binding
+  by: { five: number; week: number }
   /** With a work spec: the budget holds at least one such agent at the confidence. */
   fits?: boolean
 }
@@ -262,13 +289,21 @@ export type Capacity = {
   now: number
   horizon: number
   confidence: number
-  /** Share of futures where the pool lasts with no new agent. */
+  /** Share of futures where the pool lasts with no new agent, in the tighter window. */
   baseOk: number
+  baseOk5: number
+  baseOk7: number
+  /** Unix seconds of the next weekly reset the 7d simulation runs to. */
+  weekHorizon: number
+  /** Time to exhaustion with no new agent: the earlier of the two windows, per quantile. */
   p10: number
   p50: number
   p90: number
   models: ModelCapacity[]
+  /** At least one pool account has a 7d reading. */
   weekKnown: boolean
+  /** A 7d ratio was learned, so agents' weekly burn is counted. */
+  weekRatioKnown: boolean
   untrained: boolean
   estimateIgnored: boolean
 }
@@ -278,12 +313,13 @@ export function capacity(
   opts: { confidence?: number; model?: string; work?: WorkSpec } = {},
 ): Capacity {
   const conf = opts.confidence ?? 0.9
-  const att = learnAttribution(inp.reqs)
+  const att = learnAttribution(inp.reqs, inp.pace)
   const o = buildOutlook(inp, att)
   const samples = agentSamples(inp, att)
   const horizonH = (o.horizon - o.now) / 3600
   const want = opts.model ? familyOf(opts.model) : undefined
-  const base = o.run(0, 0)
+  const base = o.run(0)
+  const baseWeek = o.runWeek(0)
   let ignored = false
   const models = FAMILIES.filter(
     (f) => !want || want === "other" || f === want,
@@ -294,13 +330,21 @@ export function capacity(
       return safeCount(o, d.effective, q)
     }
     const d = agentDemand(samples, att, family, opts.work, zOf(conf), horizonH)
-    const safe = { p50: at(0.5), p80: at(0.8), p90: at(0.9), at: at(conf) }
+    const atConf = at(conf)
+    const safe = {
+      p50: at(0.5).n,
+      p80: at(0.8).n,
+      p90: at(0.9).n,
+      at: atConf.n,
+    }
     return {
       family,
       samples: d.n,
       pace: d.pace,
       ...(d.total !== undefined ? { total: d.total } : {}),
       safe,
+      binds: bindingOf(atConf.five, atConf.week),
+      by: { five: atConf.five, week: atConf.week },
       ...(opts.work ? { fits: safe.at >= 1 } : {}),
     }
   })
@@ -308,12 +352,16 @@ export function capacity(
     now: o.now,
     horizon: o.horizon,
     confidence: conf,
-    baseOk: base.pOk,
-    p10: quantile(base.exhaust, 0.1),
-    p50: quantile(base.exhaust, 0.5),
-    p90: quantile(base.exhaust, 0.9),
+    baseOk: Math.min(base.pOk, baseWeek.pOk),
+    baseOk5: base.pOk,
+    baseOk7: baseWeek.pOk,
+    weekHorizon: o.weekHorizon,
+    p10: Math.min(quantile(base.exhaust, 0.1), quantile(baseWeek.exhaust, 0.1)),
+    p50: Math.min(quantile(base.exhaust, 0.5), quantile(baseWeek.exhaust, 0.5)),
+    p90: Math.min(quantile(base.exhaust, 0.9), quantile(baseWeek.exhaust, 0.9)),
     models,
     weekKnown: o.weekKnown,
+    weekRatioKnown: o.weekRatio !== undefined,
     untrained: att.pool5 === undefined,
     estimateIgnored: ignored,
   }
@@ -327,10 +375,26 @@ export function adviceLine(
   clock: (epoch: number) => string,
 ): string {
   const reset = clock(c.horizon)
-  if (c.baseOk < c.confidence)
-    return `no headroom: the pool runs dry before reset ${reset} in ${Math.round((1 - c.baseOk) * 100)}% of futures with no new agent (earliest ${label(0.1)} ${c.p10 === Infinity ? "never" : `in ${formatDuration(c.p10 - c.now)}`})`
+  if (c.baseOk < c.confidence) {
+    const week = c.baseOk7 <= c.baseOk5
+    const wnd = week ? "7d window" : "5h window"
+    return `no headroom: the ${wnd} runs dry before its reset ${clock(week ? c.weekHorizon : c.horizon)} in ${Math.round((1 - c.baseOk) * 100)}% of futures with no new agent (earliest ${label(0.1)} ${c.p10 === Infinity ? "never" : `in ${formatDuration(c.p10 - c.now)}`})${bindsText(c.models)}`
+  }
   const alts = c.models.map((m) => `+${m.safe.at} ${m.family}`).join(" | ")
-  return `safe (${label(c.confidence)}, each model alone): ${alts} more; pace holds until reset ${reset}`
+  return `safe (${label(c.confidence)}, each model alone): ${alts} more; pace holds until reset ${reset}${bindsText(c.models)}`
+}
+
+/** "; 7d binds for sonnet, opus" for the models a window limits, or nothing. */
+function bindsText(models: ModelCapacity[]): string {
+  const parts = (["7d", "5h", "both"] as const).flatMap((w) => {
+    const names = models.filter((m) => m.binds === w).map((m) => m.family)
+    return names.length
+      ? [
+          `${w === "both" ? "5h and 7d bind" : `${w} binds`} for ${names.join(", ")}`,
+        ]
+      : []
+  })
+  return parts.length ? `; ${parts.join("; ")}` : ""
 }
 
 export function formatCapacity(
@@ -338,12 +402,17 @@ export function formatCapacity(
   clock: (epoch: number) => string,
 ): string {
   const lines = [
-    `Pool until reset ${clock(c.horizon)} (${formatDuration(c.horizon - c.now)}); lasts with no new agent in ${Math.round(c.baseOk * 100)}% of futures.`,
+    `Pool until reset ${clock(c.horizon)} (${formatDuration(c.horizon - c.now)}); 5h window lasts with no new agent in ${Math.round(c.baseOk5 * 100)}% of futures.`,
+    ...(c.weekKnown
+      ? [
+          `7d window until its reset ${clock(c.weekHorizon)} (${formatDuration(c.weekHorizon - c.now)}); lasts with no new agent in ${Math.round(c.baseOk7 * 100)}% of futures.`,
+        ]
+      : []),
     "",
-    "model   P50  P80  P90  agent pace (5h share/h)  samples",
+    "model   P50  P80  P90  binds  agent pace (5h share/h)  samples",
     ...c.models.map(
       (m) =>
-        `${m.family.padEnd(7)} ${String(m.safe.p50).padStart(3)}  ${String(m.safe.p80).padStart(3)}  ${String(m.safe.p90).padStart(3)}  ${`${(m.pace * 100).toFixed(1)}%`.padStart(22)}  ${m.samples}${m.samples === 0 ? " (prior)" : ""}${m.fits === undefined ? "" : m.fits ? "  fits" : "  does not fit"}`,
+        `${m.family.padEnd(7)} ${String(m.safe.p50).padStart(3)}  ${String(m.safe.p80).padStart(3)}  ${String(m.safe.p90).padStart(3)}  ${m.binds.padEnd(5)}  ${`${(m.pace * 100).toFixed(1)}%`.padStart(22)}  ${m.samples}${m.samples === 0 ? " (prior)" : ""}${m.fits === undefined ? "" : m.fits ? "  fits" : "  does not fit"}`,
     ),
     "",
     adviceLine(c, clock),
@@ -355,7 +424,11 @@ export function formatCapacity(
     )
   if (!c.weekKnown)
     lines.push(
-      "Note: weekly window not simulated (no attributed 7d ratio yet).",
+      "Note: weekly window not simulated (no 7d reading from any pool account).",
+    )
+  else if (!c.weekRatioKnown)
+    lines.push(
+      "Note: no 7d ratio learned yet; agents' own weekly burn counts as 0 (the pool's weekly pace still counts).",
     )
   if (c.estimateIgnored)
     lines.push(
@@ -369,9 +442,10 @@ export function capacityRow(c: Capacity): Row | undefined {
   const m = c.models.filter((x) => x.family !== "haiku")
   if (m.length === 0) return undefined
   const safe = m.map((x) => `+${x.safe.at} ${x.family}`).join(" · ")
+  const week = m.some((x) => x.binds === "7d" || x.binds === "both")
   return {
     label: "agents",
-    value: `safe ${safe} (${label(c.confidence)})`,
+    value: `safe ${safe} (${label(c.confidence)})${week ? " · 7d binds" : ""}`,
     level: m.every((x) => x.safe.at === 0) ? "warn" : "ok",
   }
 }
@@ -393,7 +467,7 @@ export function workReport(
   includeSub: boolean,
   declared: WorkSpec = {},
 ): WorkReport | undefined {
-  const att = learnAttribution(inp.reqs)
+  const att = learnAttribution(inp.reqs, inp.pace)
   const ids = treeOf(session, parentMap(inp.reqs), includeSub)
   const st = sessionStats(inp.reqs, ids, att)
   if (st.requests === 0 || !st.model) return undefined
