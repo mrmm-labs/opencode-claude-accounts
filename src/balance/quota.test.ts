@@ -932,3 +932,47 @@ describe("readQuotaCache memo", () => {
     assert.deepEqual(Object.keys(readQuotaCache(path)), ["src-3"])
   })
 })
+
+describe("a window past its reset", () => {
+  const NOW = 1_800_000_000
+  const spentButReset = { utilization: 0.97, resetsAt: NOW - 60 }
+  const live = { utilization: 0.5, resetsAt: NOW + 3600 }
+  const q: AccountQuota = {
+    fiveHour: spentButReset,
+    sevenDay: live,
+    observedAt: NOW - 3600,
+  }
+
+  it("is never the binding window", () => {
+    assert.equal(bindingWindow(q, NOW), live)
+    assert.equal(
+      bindingWindow({ ...q, representative: "five_hour" }, NOW),
+      live,
+    )
+  })
+
+  it("does not hide the live window behind a 0% in the switcher prefix", () => {
+    assert.equal(formatQuotaPrefix(q, NOW), "[50% 1h]")
+  })
+
+  it("is refetched by the probe even when the reading is young and complete", async () => {
+    const p = probeTmp()
+    writeQuotaForAccount(
+      "a",
+      {
+        fiveHour: spentButReset,
+        extra: { enabled: true, capReached: false },
+        observedAt: NOW - 60,
+      },
+      p,
+    )
+    const { fn, calls } = fakeFetch([usageBody(34)])
+    const r = await refreshQuotas([acct("a")], {
+      fetchImpl: fn,
+      path: p,
+      now: () => NOW,
+    })
+    assert.equal(r.probed, 1)
+    assert.deepEqual(calls, ["Bearer tok-a"])
+  })
+})
