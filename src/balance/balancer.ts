@@ -157,10 +157,11 @@ export function resetEjections(): void {
 export function windowFor(
   q: AccountQuota,
   which: SwitchWindow,
+  now?: number,
 ): QuotaWindow | undefined {
   if (which === "5h") return q.fiveHour
   if (which === "7d") return q.sevenDay
-  return bindingWindow(q)
+  return bindingWindow(q, now)
 }
 
 /**
@@ -247,7 +248,7 @@ export function assess(
       return { source: m.source, credential, healthy: true, reason: "" }
     }
 
-    const w = windowFor(q, cfg.switchWindow)
+    const w = windowFor(q, cfg.switchWindow, nowSec)
     const util = effectiveUtilization(w, nowSec)
     const margin = reserveMargin(m, q)
 

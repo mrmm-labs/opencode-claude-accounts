@@ -31,6 +31,7 @@ import {
   fetchIdentities,
   writeQuotaForAccount,
   noteLoginNotice,
+  watchLogins,
   accountKey,
   teeUsage,
   parseNonStreamUsage,
@@ -46,7 +47,11 @@ import {
 } from "./balance/index.ts"
 import crypto from "node:crypto"
 import { config } from "./model-config.ts"
-import { readAllClaudeAccounts, type ClaudeAccount } from "./keychain.ts"
+import {
+  readAllClaudeAccounts,
+  refreshAccount,
+  type ClaudeAccount,
+} from "./keychain.ts"
 import { initLogger, log } from "./logger.ts"
 import { COMMIT, VERSION } from "./version.ts"
 import { emitNotice, setNoticeSink } from "./notify.ts"
@@ -99,6 +104,7 @@ import {
   saveAccountSource,
   refreshAccountsList,
   refreshIfNeeded,
+  listAccounts,
   type ClaudeCredentials,
 } from "./credentials.ts"
 
@@ -810,6 +816,10 @@ const plugin: PluginWithOptions = async (
     }
 
     scheduleSync()
+    watchLogins({
+      accounts: listAccounts,
+      read: (a) => refreshAccount(a.source, a.configDir),
+    })
   } else {
     log("plugin_init_no_accounts", { reason: "no credentials found" })
     console.warn(

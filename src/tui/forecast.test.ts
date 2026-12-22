@@ -12,6 +12,7 @@ import {
   learnSpanRatio,
   outsideBurn,
   recentRate,
+  poolSlots,
   simulate,
   windowAverage,
   toSourceKeys,
@@ -615,5 +616,35 @@ describe("pace model", () => {
     const f = forecast([], quota, ["a"], NOW)
     const burn = forecastLines(f, String).find((r) => r.label === "wk burn")!
     assert.match(burn.value, /^ours 17%\/d · outside 0%\/d$/)
+  })
+})
+
+describe("poolSlots", () => {
+  const slotIn = (loginExpired?: number) => ({
+    quota: {
+      a: {
+        fiveHour: { utilization: 0.1 },
+        sevenDay: { utilization: 0.1 },
+        observedAt: NOW - 60,
+        ...(loginExpired ? { loginExpired } : {}),
+      },
+    },
+    accounts: ["a"],
+    now: NOW,
+    burn: {},
+    ceilingOf: () => 1,
+  })
+
+  it("counts no room from an account whose login is gone", () => {
+    for (const [key, w, period] of [
+      ["fiveHour", "five", 5 * 3600],
+      ["sevenDay", "week", 7 * 86400],
+    ] as const) {
+      assert.equal(poolSlots(slotIn(), key, w, period)[0]?.blocked, false)
+      assert.equal(
+        poolSlots(slotIn(NOW - 30), key, w, period)[0]?.blocked,
+        true,
+      )
+    }
   })
 })

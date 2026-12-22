@@ -523,6 +523,7 @@ export function poolSlots(
   return accounts.map((a) => {
     const q = quotaEntry(quota, a) as
       | {
+          loginExpired?: number
           fiveHour?: {
             utilization?: number
             resetsAt?: number
@@ -552,7 +553,8 @@ export function poolSlots(
       ceiling: ceilingOf(a, w),
       resetsAt: turned ? resetsAt + period : resetsAt,
       period,
-      blocked: key === "fiveHour" && weekGone,
+      // A login that no longer works serves nothing, whatever it last read.
+      blocked: !!q?.loginExpired || (key === "fiveHour" && weekGone),
       outsidePerStep: outsidePerHour / perStepDivisor,
     }
   })
