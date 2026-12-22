@@ -8,14 +8,16 @@ import {
   capacity,
   capacityRow,
   dedupeWork,
+  adviceLine,
   DEFAULT_PACE,
+  formatCapacity,
   posterior,
   warningText,
   workReport,
   zOf,
   type AgentSample,
 } from "./capacity.ts"
-import { world } from "./burn.test.ts"
+import { weeklyWorld, world } from "./burn.test.ts"
 
 const s = (pace: number, over: Partial<AgentSample> = {}): AgentSample => ({
   family: "sonnet",
@@ -136,6 +138,48 @@ describe("capacity", () => {
       capacityRow(capacity(world()))!.value,
       /^safe \+\d+ sonnet · \+\d+ opus \(P90\)$/,
     )
+  })
+})
+
+describe("weekly window", () => {
+  const near = () => capacity(weeklyWorld(), { confidence: 0.9 })
+
+  it("advises nothing and says 7d binds when the accounts are at the weekly limit", () => {
+    const c = near()
+    for (const m of c.models) {
+      assert.equal(m.safe.at, 0, m.family)
+      assert.equal(m.binds, "7d", m.family)
+    }
+  })
+
+  it("does not say 7d binds when the week has room", () => {
+    const c = capacity(weeklyWorld({ u7a: 0.1, u7b: 0.1 }), { confidence: 0.9 })
+    assert.ok(c.models.some((m) => m.safe.at > 0))
+    for (const m of c.models) assert.notEqual(m.binds, "7d", m.family)
+  })
+
+  it("never advises more agents when weekly use rises", () => {
+    const counts = [0.1, 0.5, 0.8, 0.93].map((u) =>
+      capacity(weeklyWorld({ u7a: u, u7b: u }), {
+        confidence: 0.9,
+      }).models.reduce((n, m) => n + m.safe.at, 0),
+    )
+    for (let i = 1; i < counts.length; i++)
+      assert.ok(counts[i]! <= counts[i - 1]!, `${counts}`)
+  })
+
+  it("prints which window binds and no longer the not-simulated note", () => {
+    const text = formatCapacity(near(), () => "12:00")
+    assert.match(text, /7d binds/)
+    assert.doesNotMatch(text, /weekly window not simulated/)
+    assert.match(
+      adviceLine(near(), () => "12:00"),
+      /7d/,
+    )
+  })
+
+  it("marks the sidebar row when 7d binds", () => {
+    assert.match(capacityRow(near())!.value, /7d/)
   })
 })
 
