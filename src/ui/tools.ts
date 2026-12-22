@@ -79,6 +79,10 @@ import { resetClock } from "../tui/chip.ts"
 
 const pool = () => listAccounts().map((a) => a.source)
 const clock = (epoch: number) => resetClock(epoch)
+const accountName = (source: string) =>
+  getConfig().accountIds[accountKey(source)]?.name ??
+  listAccounts().find((a) => a.source === source)?.label ??
+  accountKey(source)
 
 const members = () =>
   listAccounts().map((a) => ({ source: a.source, label: a.label }))
@@ -356,7 +360,7 @@ export const claudeAccountsTools = {
 
   claude_accounts_burn: tool({
     description:
-      'How fast a session (and its subagents) is draining the Claude accounts, as a share of one account\'s window per hour (5h and 7d), tokens per hour by model, now vs typical with a trend, and the odds the pool lasts until the reset. scope "all" lists every session active on this machine plus outside load. Read-only.',
+      'How fast a session (and its subagents) is draining the Claude accounts, as a share of one account\'s window per hour (5h and 7d), tokens per hour by model, now vs typical with a trend, and the odds the pool lasts until the reset. It also covers the weekly window: per account the 7d use, reset and attributed burn, and the time to weekly exhaustion of the pool. scope "all" lists every session active on this machine plus outside load. Read-only.',
     args: {
       session: z.string().optional().describe("session id (default: this one)"),
       include_subsessions: z
@@ -382,13 +386,14 @@ export const claudeAccountsTools = {
           activeMin: args.active_minutes ?? 30,
         }),
         clock,
+        accountName,
       )
     },
   }),
 
   claude_accounts_capacity: tool({
     description:
-      "How many more concurrent subagents per model the Claude pool can carry until the next reset without running dry, at P50/P80/P90 (advice at the configured confidence), given outside and all-session load. Optionally size specific work. Budget only: the dispatcher chooses the model. Read-only.",
+      "How many more concurrent subagents per model the Claude pool can carry until the next reset without running dry, at P50/P80/P90 (advice at the configured confidence), given outside and all-session load, taking the tighter of the 5h and 7d windows and saying which binds. Optionally size specific work. Budget only: the dispatcher chooses the model. Read-only.",
     args: {
       model: z
         .string()

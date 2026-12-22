@@ -10,6 +10,7 @@ import {
   blockFactors,
   burnReport,
   familyOf,
+  formatBurn,
   holt,
   holtAhead,
   learnAttribution,
@@ -68,6 +69,77 @@ export function world(
       },
     } as never,
     accounts: ["a"],
+    work: [],
+  }
+}
+
+/**
+ * Two accounts near the weekly limit, as in the field: a 7d gauge that moves in
+ * 1% steps, eight days of compact samples carrying tokens, and a request log of
+ * two hours in which the 7d reading never moves.
+ */
+export function weeklyWorld(
+  opts: { u7a?: number; u7b?: number; sessions?: boolean } = {},
+): Inputs {
+  const HOUR = 60 * MIN
+  const u7a = opts.u7a ?? 0.93
+  const u7b = opts.u7b ?? 1
+  const perHour = 0.003
+  const hours = 8 * 24
+  const pace = []
+  for (const [account, end] of [
+    ["a", u7a],
+    ["b", u7b],
+  ] as const) {
+    for (let i = hours; i >= 0; i--) {
+      const raw = Math.min(end, end - i * perHour)
+      pace.push({
+        account,
+        at: NOW - i * HOUR,
+        reqs: 12,
+        input: 0,
+        output: 0,
+        cacheRead: 2_000_000,
+        cacheWrite: 0,
+        u5: 0.1,
+        u7: Math.floor(raw * 100 + 1e-9) / 100,
+      })
+    }
+  }
+  const reqs: Req[] = []
+  for (let i = 23; i >= 0; i--)
+    for (const account of ["a", "b"])
+      reqs.push({
+        at: NOW - i * 5 * MIN,
+        account,
+        model: "claude-sonnet-4",
+        session: account === "a" ? "root" : "other",
+        ...(opts.sessions && account === "a" && i < 12
+          ? { session: "kid", parent: "root", agent: "general" }
+          : {}),
+        input: 0,
+        output: 0,
+        cacheRead: 166_667,
+        cacheWrite: 0,
+        cost: 0.05,
+        u5: 0.1 + (23 - i) * 0.004,
+        u7: account === "a" ? u7a : u7b,
+      })
+  return {
+    nowMs: NOW,
+    reqs,
+    pace,
+    quota: {
+      a: {
+        fiveHour: { utilization: 0.1, resetsAt: NOW_S + 3 * 3600 },
+        sevenDay: { utilization: u7a, resetsAt: NOW_S + 2 * 86400 },
+      },
+      b: {
+        fiveHour: { utilization: 0.1, resetsAt: NOW_S + 3 * 3600 },
+        sevenDay: { utilization: u7b, resetsAt: NOW_S + 3 * 86400 },
+      },
+    } as never,
+    accounts: ["a", "b"],
     work: [],
   }
 }
@@ -241,5 +313,76 @@ for (let i = 0; i < 40; i++) recordRequest({ account: "a", model: "claude-sonnet
       "proc2-root",
     ])
     assert.equal(r.roots!.find((x) => x.root === "proc2-root")!.subagents, 1)
+  })
+})
+
+describe("weekly attribution", () => {
+  it("learns a 7d ratio from long samples when the request log shows no rise", () => {
+    const inp = weeklyWorld()
+    const att = learnAttribution(inp.reqs, inp.pace)
+    const k = att.k7["a"]
+    assert.ok(k !== undefined, "no 7d ratio learned")
+    // 0.003 of the window per hour on 0.6 USD an hour
+    assert.ok(Math.abs(k / 0.005 - 1) < 0.3, `k7=${k}`)
+  })
+
+  it("a session's attributed 7d rate is above zero", () => {
+    const inp = weeklyWorld()
+    const r = burnReport(inp, { session: "root" })
+    assert.ok(r.rates!.share7 > 0, `share7=${r.rates!.share7}`)
+  })
+
+  it("drops a span a gauge reset cuts", () => {
+    const inp = weeklyWorld()
+    const reset = inp.pace.map((s) =>
+      s.account === "a" && s.at === NOW - 100 * 60 * MIN
+        ? { ...s, u7: 0.02 }
+        : s,
+    )
+    const k = learnAttribution(inp.reqs, reset).k7["a"]
+    assert.ok(k !== undefined && Math.abs(k / 0.005 - 1) < 0.35, `k7=${k}`)
+  })
+})
+
+describe("weekly projection in the burn report", () => {
+  it("lists each account's 7d use, reset and attributed rate", () => {
+    const r = burnReport(weeklyWorld(), { session: "root" })
+    const a = r.weekly!.accounts.find((x) => x.account === "a")!
+    const b = r.weekly!.accounts.find((x) => x.account === "b")!
+    assert.equal(a.used, 0.93)
+    assert.equal(a.resetsAt, NOW_S + 2 * 86400)
+    assert.equal(b.used, 1)
+    assert.ok(a.ratePerHour > 0)
+    assert.ok(a.runsOutAt !== undefined && a.runsOutAt < NOW_S + 2 * 86400)
+  })
+
+  it("puts the pool's weekly exhaustion before the reset", () => {
+    const wk = burnReport(weeklyWorld(), { session: "root" }).weekly!
+    assert.ok(wk.known)
+    assert.ok(wk.p50 > NOW_S && wk.p50 < wk.horizon, `p50=${wk.p50 - NOW_S}s`)
+    assert.ok(wk.p10 <= wk.p50 && wk.p50 <= wk.p90)
+    assert.ok(wk.pOk < 0.5)
+  })
+
+  it("prints the weekly lines and drops the not-simulated note", () => {
+    const text = formatBurn(
+      burnReport(weeklyWorld(), { session: "root" }),
+      () => "12:00",
+      (s) => `acct-${s}`,
+    )
+    assert.doesNotMatch(text, /weekly window not simulated/)
+    assert.match(text, /acct-a\s+7d 93%/)
+    assert.match(text, /acct-b\s+7d 100%/)
+    assert.match(text, /weekly exhaustion: P10/)
+  })
+
+  it("says so when no account has a 7d reading", () => {
+    const inp = { ...weeklyWorld(), quota: {} as never }
+    const r = burnReport(inp, { session: "root" })
+    assert.equal(r.weekly!.known, false)
+    assert.match(
+      formatBurn(r, () => "12:00"),
+      /weekly window not simulated \(no 7d reading/,
+    )
   })
 })

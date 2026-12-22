@@ -128,7 +128,7 @@ const HOUR = 3600
 const DAY = 24 * HOUR
 const NOW_WINDOW_S = 30 * 60
 const BUCKET_MS = 10 * 60 * 1000
-const STEP_S = 5 * 60
+export const STEP_S = 5 * 60
 const FIVE_H = 5 * HOUR
 const WEEK = 7 * DAY
 const CHART_S = FIVE_H
@@ -311,6 +311,43 @@ export function learnRatio(
 }
 
 /**
+ * Like learnRatio, for a gauge that moves in coarse steps (the 7d one ticks 1%
+ * at a time): a rise is only credited once it spans `minRise`, over every
+ * bucket's weight since the span began, so buckets between two ticks count too.
+ * A drop (the window reset) discards the span in progress, and a rise in a
+ * bucket where we sent nothing is someone else's and is left out of it.
+ */
+export function learnSpanRatio(
+  sorted: PaceSample[],
+  key: "u5" | "u7",
+  minRise: number,
+): number | undefined {
+  const ratios: number[] = []
+  let anchor: number | undefined
+  let prev: number | undefined
+  let spent = 0
+  for (const s of sorted) {
+    const v = s[key]
+    if (typeof v !== "number") continue
+    const w = weight(s)
+    if (prev === undefined || v < prev) {
+      anchor = v
+      spent = 0
+    } else if (anchor !== undefined) {
+      if (w <= 0) anchor += v - prev
+      else spent += w
+      if (v - anchor >= minRise - 1e-9 && spent > 0) {
+        ratios.push((v - anchor) / spent)
+        anchor = v
+        spent = 0
+      }
+    }
+    prev = v
+  }
+  return ratios.length >= MIN_RATIO_BUCKETS ? median(ratios) : undefined
+}
+
+/**
  * How fast each account's window is drained by traffic that is NOT ours.
  *
  * We only see the utilisation gauge move; it moves for our requests and for
@@ -397,6 +434,16 @@ export type Slot = {
 }
 
 /**
+ * `stepS` coarsens the clock (a week at 5 minutes is 2016 steps); callers then
+ * scale each slot's `outsidePerStep` to match. `burst` is extra pace that
+ * stops at `until` (unix seconds): agents that run for one window, not forever.
+ */
+export type SimulateOpts = {
+  stepS?: number
+  burst?: { pace: number; until: number }
+}
+
+/**
  * Drain the pool at `pace` (fraction per hour) from `now` until `horizon`.
  * Returns the moment no account has room left, or undefined if it lasts.
  *
@@ -410,9 +457,13 @@ export function simulate(
   now: number,
   horizon: number,
   trace?: (room: number) => void,
+  opts: SimulateOpts = {},
 ): number | undefined {
+  const stepS = opts.stepS ?? STEP_S
+  const burst = opts.burst
   const anyOutside = slots.some((x) => (x.outsidePerStep ?? 0) > 0)
-  if (pace <= 0 && !anyOutside && !trace) return undefined
+  if (pace <= 0 && !anyOutside && !trace && !(burst && burst.pace > 0))
+    return undefined
   const s = slots.map((x) => ({
     ...x,
     ceiling: x.ceiling ?? 1,
@@ -421,7 +472,7 @@ export function simulate(
   const room = (x: { ceiling: number; used: number }) =>
     Math.max(0, x.ceiling - x.used)
   let need = 0
-  for (let t = now; t < horizon; t += STEP_S) {
+  for (let t = now; t < horizon; t += stepS) {
     for (const x of s) {
       if (x.resetsAt !== undefined && t >= x.resetsAt) {
         x.used = 0
@@ -430,7 +481,8 @@ export function simulate(
     }
     // Outside users spend first; they do not respect our ceilings.
     for (const x of s) if (!x.blocked) x.used += x.outsidePerStep
-    need += (pace * STEP_S) / HOUR
+    need +=
+      ((pace + (burst && t < burst.until ? burst.pace : 0)) * stepS) / HOUR
     for (const x of s) {
       if (need <= 0) break
       if (x.blocked) continue

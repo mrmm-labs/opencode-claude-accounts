@@ -232,14 +232,14 @@ choosing a preset with `autoSwitch: false` would appear to do nothing.
 The plugin registers six tools, so the same surfaces are reachable from inside
 a session:
 
-| Tool                          | Does                                                                                                                                                |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude_accounts_status`      | who is serving now, what is selected, and each account's verdict with the reason                                                                    |
-| `claude_accounts_switch`      | switch to a preset, an account, `auto`, or `clear`                                                                                                  |
-| `claude_accounts_usage`       | per-account requests, share, refusals, latency, rotations                                                                                           |
-| `claude_accounts_burn`        | how fast a session (and its subagents), or every active session, drains the pool, and the odds it lasts to the reset                                |
-| `claude_accounts_capacity`    | how many more concurrent subagents per model the pool carries until the reset, at P50/P80/P90 (budget only; model choice stays with the dispatcher) |
-| `claude_accounts_work_report` | tokens, utilisation and burn rate of finished work; stored as a training sample for the capacity advice                                             |
+| Tool                          | Does                                                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude_accounts_status`      | who is serving now, what is selected, and each account's verdict with the reason                                                                                                          |
+| `claude_accounts_switch`      | switch to a preset, an account, `auto`, or `clear`                                                                                                                                        |
+| `claude_accounts_usage`       | per-account requests, share, refusals, latency, rotations                                                                                                                                 |
+| `claude_accounts_burn`        | how fast a session (and its subagents), or every active session, drains the pool, and the odds it lasts to the reset, 5h and 7d (per account weekly use, reset and burn)                  |
+| `claude_accounts_capacity`    | how many more concurrent subagents per model the pool carries until the reset, at P50/P80/P90, the tighter of the 5h and 7d windows (budget only; model choice stays with the dispatcher) |
+| `claude_accounts_work_report` | tokens, utilisation and burn rate of finished work; stored as a training sample for the capacity advice                                                                                   |
 
 The capacity advice uses Holt damped smoothing, a seeded block bootstrap and the forecast's simulator; `capacityConfidence` (default 0.9) picks the percentile it advises at, and `capacityWarn` toasts when a new subagent starts past it. Past subagents' paces are learned from the usage log and `work.jsonl`.
 
