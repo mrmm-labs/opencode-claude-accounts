@@ -22,6 +22,7 @@ export type DataFile =
   | "requests.jsonl"
   | "otel-spool.jsonl"
   | "otel-spool-sample.json"
+  | "otel-metrics-spool.jsonl"
   | "debug.log"
   | "selection.txt"
   | "locks"

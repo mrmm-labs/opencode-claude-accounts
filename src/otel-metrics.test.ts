@@ -1,0 +1,115 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+
+import { Exporter } from "./otel.ts"
+import {
+  encodeMetrics,
+  METRICS,
+  modelMetrics,
+  toolMetric,
+  type Point,
+} from "./otel-metrics.ts"
+
+const usage = {
+  input: 100,
+  output: 20,
+  cacheRead: 300,
+  cacheWrite: 5,
+  cacheWrite1h: 1,
+}
+const points = (): Point[] => [
+  ...modelMetrics({
+    model: "claude-sonnet-x",
+    agent: "build",
+    status: 200,
+    usage,
+    cost: 0.01,
+    seconds: 2.5,
+    at: 1000,
+  }),
+  ...modelMetrics({
+    model: "claude-sonnet-x",
+    agent: "build",
+    status: 429,
+    usage: null,
+    seconds: 0.2,
+    at: 2000,
+  }),
+  toolMetric({ tool: "github_list_issues", ok: true, at: 3000 }),
+  toolMetric({ tool: "bash", ok: false, at: 3000 }),
+]
+
+describe("metric points", () => {
+  it("carry token counts by type, duration, cost and tool calls", () => {
+    const p = points()
+    const tokens = p.filter((x) => x.name === "gen_ai.client.token.usage")
+    assert.deepEqual(
+      tokens.map((x) => [x.attrs["gen_ai.token.type"], x.value]),
+      [
+        ["input", 100],
+        ["output", 20],
+        ["cache_read", 300],
+        ["cache_creation", 6],
+      ],
+    )
+    const dur = p.filter((x) => x.name === "gen_ai.client.operation.duration")
+    assert.equal(dur.length, 2)
+    assert.equal(dur[1]?.attrs["error.type"], "429")
+    assert.equal(p.find((x) => x.name === "agent.cost.usd")?.value, 0.01)
+    const tools = p.filter((x) => x.name === "opencode.tool.calls")
+    assert.deepEqual(
+      tools.map((x) => [x.attrs["gen_ai.tool.name"], x.attrs.outcome]),
+      [
+        ["mcp/github", "ok"],
+        ["bash", "error"],
+      ],
+    )
+  })
+
+  it("never carry an unbounded attribute (cardinality guard)", () => {
+    for (const x of points())
+      for (const k of Object.keys(x.attrs))
+        assert.doesNotMatch(
+          k,
+          /session|conversation|call.id|title|prompt|content/,
+          `${x.name} ${k}`,
+        )
+  })
+})
+
+describe("encodeMetrics", () => {
+  it("adds up points with the same attributes into one delta point", () => {
+    const body = encodeMetrics([...points(), ...points()]) as any
+    const ms = body.resourceMetrics[0].scopeMetrics[0].metrics as any[]
+    assert.deepEqual(ms.map((m) => m.name).sort(), [...METRICS].sort())
+    const dur = ms.find((m) => m.name === "gen_ai.client.operation.duration")
+    assert.equal(dur.unit, "s")
+    assert.equal(dur.histogram.aggregationTemporality, 1)
+    const ok = dur.histogram.dataPoints.find(
+      (d: any) => !d.attributes.some((a: any) => a.key === "error.type"),
+    )
+    assert.equal(ok.count, "2")
+    assert.equal(ok.sum, 5)
+    const tok = ms.find((m) => m.name === "gen_ai.client.token.usage")
+    assert.equal(tok.unit, "{token}")
+    assert.equal(tok.sum.isMonotonic, true)
+    const input = tok.sum.dataPoints.find((d: any) =>
+      d.attributes.some((a: any) => a.value.stringValue === "input"),
+    )
+    assert.equal(input.asDouble, 200)
+  })
+
+  it("is posted to /v1/metrics by the shared exporter", async () => {
+    const urls: string[] = []
+    const ex = new Exporter<Point>(
+      () => ({ endpoint: "http://otel.example.com:4318" }),
+      async (u: string) => void urls.push(u),
+      60_000,
+      undefined,
+      { path: "/v1/metrics", encode: encodeMetrics },
+    )
+    for (const p of points()) ex.add(p)
+    await ex.flush()
+    assert.deepEqual(urls, ["http://otel.example.com:4318/v1/metrics"])
+  })
+})

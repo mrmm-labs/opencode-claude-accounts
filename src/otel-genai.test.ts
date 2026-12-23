@@ -2,7 +2,13 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
 
-import { encode, modelCallAttrs, toolCallAttrs, type Attr } from "./otel.ts"
+import {
+  encode,
+  modelCallAttrs,
+  sessionAttrs,
+  toolCallAttrs,
+  type Attr,
+} from "./otel.ts"
 
 // testdata/ holds copies of the switchboard's genai part of the telemetry catalogue and its
 // shared fixtures (contracts/observability/ there); a rename upstream shows here as a red test.
@@ -149,5 +155,30 @@ describe("TRACEPARENT", () => {
       assert.notEqual(a.traceId, "0af7651916cd43dd8448eb211c80319c")
       assert.equal(a.parentSpanId, undefined)
     }
+  })
+})
+
+describe("session attributes", () => {
+  const meta = {
+    title: "fix the login bug in secret.ts",
+    parent: "ses_p",
+    agent: "build",
+  }
+  it("leave out the title, derived from the prompt, unless asked", () => {
+    const a = sessionAttrs(meta)
+    assert.equal(a["opencode.session.title"], undefined)
+    assert.equal(a["opencode.session.parent"], "ses_p")
+    assert.equal(a["opencode.agent"], "build")
+    assert.equal(sessionAttrs(meta, true)["opencode.session.title"], meta.title)
+  })
+
+  it("no span value carries message text, tool arguments or the title", () => {
+    const values = Object.values({
+      ...sessionAttrs(meta),
+      ...modelCallAttrs({ model: "m", session: "s", usage, cost: 1 }),
+      ...toolCallAttrs({ tool: "bash", callID: "c", session: "s" }),
+    })
+    for (const v of values)
+      assert.ok(!String(v).includes("secret.ts"), String(v))
   })
 })

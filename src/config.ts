@@ -1064,7 +1064,16 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
     const o = r.otel as Record<string, unknown>
     if (typeof o.endpoint === "string") {
       const headers = parseAccountNames(o.headers)
-      out.otel = { endpoint: o.endpoint, ...(headers ? { headers } : {}) }
+      out.otel = {
+        endpoint: o.endpoint,
+        ...(headers ? { headers } : {}),
+        ...(typeof o.headersFile === "string" && o.headersFile
+          ? { headersFile: o.headersFile }
+          : {}),
+        ...(typeof o.includeSessionTitle === "boolean"
+          ? { includeSessionTitle: o.includeSessionTitle }
+          : {}),
+      }
     }
   }
 

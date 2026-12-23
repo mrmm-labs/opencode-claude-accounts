@@ -1250,6 +1250,43 @@ call becomes a span, so a trace viewer shows where a session's time goes:
 { "otel": { "endpoint": "http://localhost:4318" } } // optional "headers": {...}
 ```
 
+Collector credentials belong in a file, not in the config: `otel.headersFile` names a
+file holding `k=v,k2=v2` pairs, the `OTEL_EXPORTER_OTLP_HEADERS` format (values are
+URL-decoded and may contain `=`), and its headers win over literal `headers`:
+
+```jsonc
+{
+  "otel": {
+    "endpoint": "https://otel.example.com",
+    "headersFile": "/path/to/otel-headers",
+  },
+}
+// otel-headers, chmod 600: Authorization=Bearer%20<token>
+```
+
+The file is re-read on every post, so an edit takes effect without a restart. A file
+group or others can read, or a malformed pair, is refused: nothing is sent, the batch
+waits in the spool, and `claude_accounts_status` shows an `otel headers:` warning that
+names the file and the fault, never a value. Header values never reach logs, errors,
+status output, the spool or spans.
+
+### Metrics
+
+The same endpoint also receives OTLP metrics (`/v1/metrics`, delta temporality, posted
+every 10 s, spooled to `otel-metrics-spool.jsonl` when the collector is down):
+
+- `gen_ai.client.token.usage` (`{token}`, sum) by `gen_ai.token.type`: `input`,
+  `output`, `cache_read`, `cache_creation`.
+- `gen_ai.client.operation.duration` (`s`, histogram), with `error.type` (the HTTP
+  status) on a failed request.
+- `agent.cost.usd` (`USD`, sum): list-price cost, for models with a list price.
+- `opencode.tool.calls` (`{call}`, sum) by `gen_ai.tool.name` (an MCP tool as
+  `mcp/<server>`) and `outcome` (`ok`/`error`).
+
+Model metrics carry `gen_ai.request.model`, `gen_ai.provider.name`,
+`gen_ai.operation.name` and `opencode.agent` only. No metric carries a session,
+conversation or call id, a title or any text: a test fails if one does.
+
 A session and its subagents share one trace, keyed on the root session id.
 Spans are split into services so a dependency graph (Jaeger "System
 Architecture") shows who calls whom: `opencode/<agent>` for chat and built-in
@@ -1268,8 +1305,9 @@ call.
   `mcp.server` for an MCP tool and the output size. A failed call carries the
   error status.
 
-Every span has `session.id`, `opencode.agent`, `opencode.session.title` and
-`opencode.session.parent`. Spans never carry tool arguments, tool output or
+Every span has `session.id`, `opencode.agent` and `opencode.session.parent`. The
+session title is derived from the first prompt, so it is left out unless
+`otel.includeSessionTitle` is `true`. Spans never carry tool arguments, tool output or
 message text, which can hold secrets. Calls an agent makes from inside a code
 tool show as that one tool's span. Spans are posted every 2 s. The names of model and tool spans follow the
 OpenTelemetry GenAI conventions (`gen_ai.operation.name`, `gen_ai.provider.name`,

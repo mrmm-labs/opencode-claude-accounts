@@ -7,6 +7,7 @@
  * output or message text, which can hold secrets.
  */
 import { createHash, randomBytes } from "node:crypto"
+import { readFileSync, statSync } from "node:fs"
 
 import type { Spool } from "./spool.ts"
 
@@ -14,6 +15,52 @@ export type OtelConfig = {
   /** OTLP/HTTP base URL, e.g. http://localhost:4318. Empty turns tracing off. */
   endpoint: string
   headers?: Record<string, string>
+  /** A 0600 file of `k=v,k2=v2` pairs (the OTEL_EXPORTER_OTLP_HEADERS format); wins over `headers`. */
+  headersFile?: string
+  /** Put the session title (derived from the first prompt) on spans. Off by default. */
+  includeSessionTitle?: boolean
+}
+
+/**
+ * The headers in `path`, or why they were refused. A problem names the file and the fault,
+ * never a value: it is shown in the status tool.
+ */
+export function readHeadersFile(path: string): {
+  headers?: Record<string, string>
+  problem?: string
+} {
+  try {
+    if (statSync(path).mode & 0o077)
+      return { problem: `${path} is readable by group or others; chmod 600 it` }
+    const headers: Record<string, string> = {}
+    const pairs = readFileSync(path, "utf8").split(/[,\n]/)
+    for (const [i, pair] of pairs.entries()) {
+      if (!pair.trim()) continue
+      const at = pair.indexOf("=")
+      const key = pair.slice(0, at).trim()
+      if (!/^[\w!#$%&'*+.^`|~-]+$/.test(key))
+        return { problem: `${path}: malformed pair ${i + 1}` }
+      try {
+        headers[key] = decodeURIComponent(pair.slice(at + 1).trim())
+      } catch {
+        return { problem: `${path}: malformed pair ${i + 1}` }
+      }
+    }
+    return { headers }
+  } catch (e) {
+    return {
+      problem: `${path}: ${(e as NodeJS.ErrnoException).code ?? "unreadable"}`,
+    }
+  }
+}
+
+/** Literal headers merged with the file's, or undefined when the file is refused (send nothing). */
+export function resolveHeaders(
+  c: OtelConfig,
+): Record<string, string> | undefined {
+  if (!c.headersFile) return { ...c.headers }
+  const f = readHeadersFile(c.headersFile)
+  return f.headers ? { ...c.headers, ...f.headers } : undefined
 }
 
 export type Attr = string | number | boolean | undefined
@@ -118,20 +165,29 @@ const retryable = (r: unknown): boolean => {
  * Buffers spans and posts them every few seconds. A post that fails (no connection, 5xx, 429) goes to
  * the spool, if there is one, and is replayed in order before the next batch; without a spool it is dropped.
  */
-export class Exporter {
-  private queue: Span[] = []
+export class Exporter<T = Span> {
+  private queue: T[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private config: () => OtelConfig | undefined
   private post: (url: string, init: RequestInit) => Promise<unknown>
   private everyMs: number
   private spool: Spool | undefined
+  private path: string
+  private encode: (batch: T[]) => object
 
   constructor(
     config: () => OtelConfig | undefined,
     post: (url: string, init: RequestInit) => Promise<unknown> = fetch,
     everyMs = 2000,
     spool?: Spool,
+    /** Where and how to post: traces by default, `/v1/metrics` for the metrics exporter. */
+    kind: { path: string; encode: (batch: T[]) => object } = {
+      path: "/v1/traces",
+      encode: (b) => encode(b as Span[]),
+    },
   ) {
+    this.path = kind.path
+    this.encode = kind.encode
     this.config = config
     this.post = post
     this.everyMs = everyMs
@@ -140,7 +196,7 @@ export class Exporter {
     process.once?.("beforeExit", () => void this.flush())
   }
 
-  add(span: Span): void {
+  add(span: T): void {
     if (!this.config()?.endpoint) return
     if (this.queue.length >= MAX_QUEUE) this.queue.shift()
     this.queue.push(span)
@@ -152,13 +208,19 @@ export class Exporter {
 
   /** True when the collector took the body; false when it should be tried again later. */
   private async send(c: OtelConfig, body: string): Promise<boolean> {
+    // A refused headers file sends nothing; the batch waits in the spool for a fixed file.
+    const headers = resolveHeaders(c)
+    if (!headers) return false
     try {
-      const r = await this.post(`${c.endpoint.replace(/\/+$/, "")}/v1/traces`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...c.headers },
-        body,
-        signal: AbortSignal.timeout(5000),
-      })
+      const r = await this.post(
+        `${c.endpoint.replace(/\/+$/, "")}${this.path}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body,
+          signal: AbortSignal.timeout(5000),
+        },
+      )
       return !retryable(r)
     } catch {
       return false
@@ -170,7 +232,7 @@ export class Exporter {
     const c = this.config()
     const batch = this.queue.splice(0)
     if (!c?.endpoint || !batch.length) return
-    const body = JSON.stringify(encode(batch))
+    const body = JSON.stringify(this.encode(batch))
     const spool = this.spool
     if (!spool) {
       await this.send(c, body)
@@ -212,6 +274,21 @@ export function modelCallAttrs(a: {
       ? a.usage.cacheWrite + a.usage.cacheWrite1h
       : undefined,
     "agent.cost.usd": a.cost,
+  }
+}
+
+/**
+ * The session attributes every chat and tool span carries. The title is derived from the
+ * first prompt, so it is left out unless `otel.includeSessionTitle` asks for it.
+ */
+export function sessionAttrs(
+  m: { title?: string; parent?: string; agent?: string } | undefined,
+  includeTitle = false,
+): Record<string, Attr> {
+  return {
+    "opencode.session.title": includeTitle ? m?.title : undefined,
+    "opencode.session.parent": m?.parent,
+    "opencode.agent": m?.agent,
   }
 }
 

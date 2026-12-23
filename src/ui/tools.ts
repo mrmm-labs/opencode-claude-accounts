@@ -63,6 +63,7 @@ import {
   reserveRefusal,
   spoolStatusLine,
 } from "./tools-format.ts"
+import { readHeadersFile } from "../otel.ts"
 import { otelSpool, spoolHealth } from "../spool.ts"
 import { dataFile } from "../paths.ts"
 import {
@@ -176,6 +177,15 @@ export const claudeAccountsTools = {
         Boolean(cfg.otel.endpoint),
       )
       if (spool) lines.splice(lines.length - 2, 0, spool)
+      const headersProblem = cfg.otel.headersFile
+        ? readHeadersFile(cfg.otel.headersFile).problem
+        : undefined
+      if (headersProblem)
+        lines.splice(
+          lines.length - 2,
+          0,
+          `otel headers: WARNING: ${headersProblem}; nothing is sent`,
+        )
 
       const ceilingLabel = (id: string): string => {
         const c5 = ceilingFor(cfg, id, "5h")
