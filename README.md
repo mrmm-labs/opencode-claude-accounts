@@ -1255,7 +1255,12 @@ file holding `k=v,k2=v2` pairs, the `OTEL_EXPORTER_OTLP_HEADERS` format (values 
 URL-decoded and may contain `=`), and its headers win over literal `headers`:
 
 ```jsonc
-{ "otel": { "endpoint": "https://otel.example.com", "headersFile": "/path/to/otel-headers" } }
+{
+  "otel": {
+    "endpoint": "https://otel.example.com",
+    "headersFile": "/path/to/otel-headers",
+  },
+}
 // otel-headers, chmod 600: Authorization=Bearer%20<token>
 ```
 
