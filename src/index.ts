@@ -74,6 +74,7 @@ import {
   Exporter,
   mcpServer,
   modelCallAttrs,
+  sessionAttrs as spanSessionAttrs,
   newSpanId,
   SessionTracer,
   toolCallAttrs,
@@ -85,14 +86,11 @@ import { otelSpool } from "./spool.ts"
 const otel = new Exporter(() => getConfig().otel, fetch, 2000, otelSpool())
 const tracer = new SessionTracer()
 const meta = (id: string) => tracer.info(id)
-const sessionAttrs = (id: string | undefined) => {
-  const m = id ? tracer.meta.get(id) : undefined
-  return {
-    "opencode.session.title": m?.title,
-    "opencode.session.parent": m?.parent,
-    "opencode.agent": m?.agent,
-  }
-}
+const sessionAttrs = (id: string | undefined) =>
+  spanSessionAttrs(
+    id ? tracer.meta.get(id) : undefined,
+    getConfig().otel.includeSessionTitle,
+  )
 import {
   AUTO_SOURCE,
   PRESET_PREFIX,

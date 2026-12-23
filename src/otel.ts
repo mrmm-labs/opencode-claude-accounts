@@ -265,6 +265,21 @@ export function modelCallAttrs(a: {
   }
 }
 
+/**
+ * The session attributes every chat and tool span carries. The title is derived from the
+ * first prompt, so it is left out unless `otel.includeSessionTitle` asks for it.
+ */
+export function sessionAttrs(
+  m: { title?: string; parent?: string; agent?: string } | undefined,
+  includeTitle = false,
+): Record<string, Attr> {
+  return {
+    "opencode.session.title": includeTitle ? m?.title : undefined,
+    "opencode.session.parent": m?.parent,
+    "opencode.agent": m?.agent,
+  }
+}
+
 /** The GenAI-contract attributes of a tool call span (genai.tool_call). */
 export function toolCallAttrs(a: {
   tool: string

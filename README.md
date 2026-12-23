@@ -1268,8 +1268,9 @@ call.
   `mcp.server` for an MCP tool and the output size. A failed call carries the
   error status.
 
-Every span has `session.id`, `opencode.agent`, `opencode.session.title` and
-`opencode.session.parent`. Spans never carry tool arguments, tool output or
+Every span has `session.id`, `opencode.agent` and `opencode.session.parent`. The
+session title is derived from the first prompt, so it is left out unless
+`otel.includeSessionTitle` is `true`. Spans never carry tool arguments, tool output or
 message text, which can hold secrets. Calls an agent makes from inside a code
 tool show as that one tool's span. Spans are posted every 2 s. The names of model and tool spans follow the
 OpenTelemetry GenAI conventions (`gen_ai.operation.name`, `gen_ai.provider.name`,
