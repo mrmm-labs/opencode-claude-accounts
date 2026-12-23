@@ -113,3 +113,29 @@ describe("encodeMetrics", () => {
     assert.deepEqual(urls, ["http://otel.example.com:4318/v1/metrics"])
   })
 })
+
+describe("duration histogram buckets", () => {
+  const dur = (values: number[]) => {
+    const pts = values.flatMap((seconds, i) =>
+      modelMetrics({ model: "m", status: 200, usage: null, seconds, at: i }),
+    )
+    const body = encodeMetrics(pts) as any
+    return body.resourceMetrics[0].scopeMetrics[0].metrics.find(
+      (m: any) => m.name === "gen_ai.client.operation.duration",
+    ).histogram.dataPoints[0]
+  }
+
+  it("carries explicit bounds and per-bucket counts", () => {
+    const d = dur([0.1, 3, 400])
+    assert.equal(d.explicitBounds.length + 1, d.bucketCounts.length)
+    assert.equal(
+      d.bucketCounts.reduce((a: number, n: string) => a + Number(n), 0),
+      Number(d.count),
+    )
+    const i = d.explicitBounds.indexOf(5)
+    assert.equal(d.explicitBounds[i - 1], 2)
+    assert.equal(d.bucketCounts[i], "1")
+    assert.equal(d.bucketCounts.at(-1), "1")
+    assert.equal(d.bucketCounts[0], "1")
+  })
+})
