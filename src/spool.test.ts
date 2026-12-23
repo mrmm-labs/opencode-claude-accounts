@@ -7,10 +7,20 @@ import { describe, it } from "node:test"
 import { Exporter } from "./otel.ts"
 import { Spool } from "./spool.ts"
 
-const file = () => join(mkdtempSync(join(tmpdir(), "spool-")), "otel-spool.jsonl")
-const span = (name: string) => ({ name, session: "s", start: 1, end: 2, attrs: {} })
+const file = () =>
+  join(mkdtempSync(join(tmpdir(), "spool-")), "otel-spool.jsonl")
+const span = (name: string) => ({
+  name,
+  session: "s",
+  start: 1,
+  end: 2,
+  attrs: {},
+})
 const names = (init: RequestInit) =>
-  (JSON.parse(init.body as string).resourceSpans[0].scopeSpans[0].spans as any[]).map((s) => s.name)
+  (
+    JSON.parse(init.body as string).resourceSpans[0].scopeSpans[0]
+      .spans as any[]
+  ).map((s) => s.name)
 
 describe("Spool", () => {
   it("keeps what is appended, in order, and empties on clear", () => {
@@ -80,7 +90,12 @@ describe("Exporter with a spool", () => {
 
   it("does not spool a 4xx, which a replay would never fix", async () => {
     const sp = new Spool(file(), 1_000_000)
-    const ex = new Exporter(cfg, async () => ({ ok: false, status: 404 }), 1, sp)
+    const ex = new Exporter(
+      cfg,
+      async () => ({ ok: false, status: 404 }),
+      1,
+      sp,
+    )
     ex.add(span("one"))
     await ex.flush()
     assert.deepEqual(sp.read(), [])
@@ -88,7 +103,12 @@ describe("Exporter with a spool", () => {
 
   it("makes no spool file when the endpoint is not set", async () => {
     const p = file()
-    const ex = new Exporter(() => undefined, async () => ({ ok: true }), 1, new Spool(p, 100))
+    const ex = new Exporter(
+      () => undefined,
+      async () => ({ ok: true }),
+      1,
+      new Spool(p, 100),
+    )
     ex.add(span("one"))
     await ex.flush()
     assert.throws(() => statSync(p))

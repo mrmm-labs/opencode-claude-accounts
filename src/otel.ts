@@ -8,6 +8,8 @@
  */
 import { createHash, randomBytes } from "node:crypto"
 
+import type { Spool } from "./spool.ts"
+
 export type OtelConfig = {
   /** OTLP/HTTP base URL, e.g. http://localhost:4318. Empty turns tracing off. */
   endpoint: string
@@ -33,6 +35,15 @@ export type Span = {
 
 const MAX_QUEUE = 2000
 
+/** The trace and span a job (the factory, a script) hands its children in $TRACEPARENT. */
+export function parseTraceparent(
+  v: string | undefined,
+): { traceId: string; spanId: string } | undefined {
+  const m = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/.exec(v ?? "")
+  if (!m || /^0+$/.test(m[1]!) || /^0+$/.test(m[2]!)) return undefined
+  return { traceId: m[1]!, spanId: m[2]! }
+}
+
 export const traceIdFor = (session: string | undefined): string =>
   session
     ? createHash("sha256").update(session).digest("hex").slice(0, 32)
@@ -49,8 +60,16 @@ const value = (v: Exclude<Attr, undefined>) =>
 
 const nanos = (ms: number) => `${Math.round(ms)}000000`
 
-/** The OTLP/JSON body for a batch of spans, one resource per service. */
-export function encode(spans: readonly Span[], service = "opencode"): object {
+/**
+ * The OTLP/JSON body for a batch of spans, one resource per service. With a valid
+ * $TRACEPARENT every span joins that trace and a span with no parent hangs under its span.
+ */
+export function encode(
+  spans: readonly Span[],
+  service = "opencode",
+  traceparent: string | undefined = process.env.TRACEPARENT,
+): object {
+  const job = parseTraceparent(traceparent)
   const byService = new Map<string, Span[]>()
   for (const s of spans) {
     const k = s.service ?? service
@@ -65,9 +84,11 @@ export function encode(spans: readonly Span[], service = "opencode"): object {
         {
           scope: { name: "opencode-claude-accounts" },
           spans: group.map((s) => ({
-            traceId: traceIdFor(s.traceSession ?? s.session),
+            traceId: job?.traceId ?? traceIdFor(s.traceSession ?? s.session),
             spanId: s.spanId ?? newSpanId(),
-            ...(s.parentId ? { parentSpanId: s.parentId } : {}),
+            ...(s.parentId || job
+              ? { parentSpanId: s.parentId ?? job?.spanId }
+              : {}),
             name: s.name,
             kind: 3,
             startTimeUnixNano: nanos(s.start),
@@ -88,22 +109,33 @@ export function encode(spans: readonly Span[], service = "opencode"): object {
 
 export const newSpanId = (): string => randomBytes(8).toString("hex")
 
-/** Buffers spans and posts them every few seconds; a failed post is dropped, never retried. */
+const retryable = (r: unknown): boolean => {
+  const s = (r as { status?: number } | undefined)?.status
+  return s !== undefined && (s >= 500 || s === 429)
+}
+
+/**
+ * Buffers spans and posts them every few seconds. A post that fails (no connection, 5xx, 429) goes to
+ * the spool, if there is one, and is replayed in order before the next batch; without a spool it is dropped.
+ */
 export class Exporter {
   private queue: Span[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private config: () => OtelConfig | undefined
   private post: (url: string, init: RequestInit) => Promise<unknown>
   private everyMs: number
+  private spool: Spool | undefined
 
   constructor(
     config: () => OtelConfig | undefined,
     post: (url: string, init: RequestInit) => Promise<unknown> = fetch,
     everyMs = 2000,
+    spool?: Spool,
   ) {
     this.config = config
     this.post = post
     this.everyMs = everyMs
+    this.spool = spool
     // A short run (`opencode run`) exits before the timer fires; send what is left.
     process.once?.("beforeExit", () => void this.flush())
   }
@@ -118,21 +150,82 @@ export class Exporter {
     }
   }
 
+  /** True when the collector took the body; false when it should be tried again later. */
+  private async send(c: OtelConfig, body: string): Promise<boolean> {
+    try {
+      const r = await this.post(`${c.endpoint.replace(/\/+$/, "")}/v1/traces`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...c.headers },
+        body,
+        signal: AbortSignal.timeout(5000),
+      })
+      return !retryable(r)
+    } catch {
+      return false
+    }
+  }
+
   async flush(): Promise<void> {
     this.timer = undefined
     const c = this.config()
     const batch = this.queue.splice(0)
     if (!c?.endpoint || !batch.length) return
-    try {
-      await this.post(`${c.endpoint.replace(/\/+$/, "")}/v1/traces`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...c.headers },
-        body: JSON.stringify(encode(batch)),
-        signal: AbortSignal.timeout(5000),
-      })
-    } catch {
-      // A missing collector must never slow or break a session.
+    const body = JSON.stringify(encode(batch))
+    const spool = this.spool
+    if (!spool) {
+      await this.send(c, body)
+      return
     }
+    // A missing collector must never slow or break a session: the spool is the only cost.
+    const old = spool.read()
+    let sent = 0
+    while (sent < old.length && (await this.send(c, old[sent]!))) sent++
+    if (sent) spool.consume(sent)
+    if (sent < old.length || !(await this.send(c, body))) spool.append(body)
+  }
+}
+
+export type UsageTokens = {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  cacheWrite1h: number
+}
+
+/** The GenAI-contract attributes of a model call span (switchboard catalogue, genai.model_call). */
+export function modelCallAttrs(a: {
+  model: string
+  session?: string
+  usage?: UsageTokens | null
+  cost?: number
+}): Record<string, Attr> {
+  return {
+    "gen_ai.operation.name": "chat",
+    "gen_ai.provider.name": "anthropic",
+    "gen_ai.request.model": a.model,
+    "gen_ai.conversation.id": a.session,
+    "gen_ai.usage.input_tokens": a.usage?.input,
+    "gen_ai.usage.output_tokens": a.usage?.output,
+    "gen_ai.usage.cache_read.input_tokens": a.usage?.cacheRead,
+    "gen_ai.usage.cache_write.input_tokens": a.usage
+      ? a.usage.cacheWrite + a.usage.cacheWrite1h
+      : undefined,
+    "agent.cost.usd": a.cost,
+  }
+}
+
+/** The GenAI-contract attributes of a tool call span (genai.tool_call). */
+export function toolCallAttrs(a: {
+  tool: string
+  callID: string
+  session?: string
+}): Record<string, Attr> {
+  return {
+    "gen_ai.operation.name": "execute_tool",
+    "gen_ai.tool.name": a.tool,
+    "gen_ai.tool.call.id": a.callID,
+    "gen_ai.conversation.id": a.session,
   }
 }
 

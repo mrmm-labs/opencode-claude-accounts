@@ -13,9 +13,7 @@
       "gen_ai.usage.cache_read.input_tokens": 800,
       "gen_ai.usage.cache_write.input_tokens": 0,
       "gen_ai.response.id": "msg_1",
-      "gen_ai.response.finish_reasons": [
-        "end_turn"
-      ],
+      "gen_ai.response.finish_reasons": ["end_turn"],
       "agent.cost.usd": 0.0123,
       "agent.cache.hit": true
     },
@@ -35,16 +33,12 @@
       "gen_ai.usage.cache_read.input_tokens": 800,
       "gen_ai.usage.cache_write.input_tokens": 0,
       "gen_ai.response.id": "msg_1",
-      "gen_ai.response.finish_reasons": [
-        "end_turn"
-      ],
+      "gen_ai.response.finish_reasons": ["end_turn"],
       "agent.cost.usd": 0.0123,
       "agent.cache.hit": true,
       "gen_ai.usage.cache_read_tokens": 800
     },
-    "violations": [
-      "unlisted:gen_ai.usage.cache_read_tokens"
-    ]
+    "violations": ["unlisted:gen_ai.usage.cache_read_tokens"]
   },
   {
     "name": "the old provider key is refused",
@@ -53,10 +47,7 @@
       "gen_ai.operation.name": "chat",
       "gen_ai.system": "anthropic"
     },
-    "violations": [
-      "missing:gen_ai.provider.name",
-      "unlisted:gen_ai.system"
-    ]
+    "violations": ["missing:gen_ai.provider.name", "unlisted:gen_ai.system"]
   },
   {
     "name": "a prompt is content",
@@ -72,16 +63,12 @@
       "gen_ai.usage.cache_read.input_tokens": 800,
       "gen_ai.usage.cache_write.input_tokens": 0,
       "gen_ai.response.id": "msg_1",
-      "gen_ai.response.finish_reasons": [
-        "end_turn"
-      ],
+      "gen_ai.response.finish_reasons": ["end_turn"],
       "agent.cost.usd": 0.0123,
       "agent.cache.hit": true,
       "gen_ai.input.messages": "hello"
     },
-    "violations": [
-      "content:gen_ai.input.messages"
-    ]
+    "violations": ["content:gen_ai.input.messages"]
   },
   {
     "name": "an answer and a system prompt are content",
@@ -97,9 +84,7 @@
       "gen_ai.usage.cache_read.input_tokens": 800,
       "gen_ai.usage.cache_write.input_tokens": 0,
       "gen_ai.response.id": "msg_1",
-      "gen_ai.response.finish_reasons": [
-        "end_turn"
-      ],
+      "gen_ai.response.finish_reasons": ["end_turn"],
       "agent.cost.usd": 0.0123,
       "agent.cache.hit": true,
       "gen_ai.output.messages": "x",
@@ -124,9 +109,7 @@
       "gen_ai.usage.cache_read.input_tokens": 800,
       "gen_ai.usage.cache_write.input_tokens": 0,
       "gen_ai.response.id": "msg_1",
-      "gen_ai.response.finish_reasons": [
-        "end_turn"
-      ],
+      "gen_ai.response.finish_reasons": ["end_turn"],
       "agent.cost.usd": 0.0123,
       "agent.cache.hit": true,
       "gen_ai.input.messages_ref": "41"
@@ -190,16 +173,12 @@
       "gen_ai.agent.name": "reviewer",
       "agent.secret": "x"
     },
-    "violations": [
-      "unlisted:agent.secret"
-    ]
+    "violations": ["unlisted:agent.secret"]
   },
   {
     "name": "an unknown kind",
     "kind": "bogus",
     "attrs": {},
-    "violations": [
-      "kind:bogus"
-    ]
+    "violations": ["kind:bogus"]
   }
 ]

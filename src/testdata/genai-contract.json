@@ -15,10 +15,7 @@
     {
       "kind": "model_call",
       "name": "{gen_ai.operation.name} {gen_ai.request.model}",
-      "required": [
-        "gen_ai.operation.name",
-        "gen_ai.provider.name"
-      ],
+      "required": ["gen_ai.operation.name", "gen_ai.provider.name"],
       "attrs": [
         "gen_ai.operation.name",
         "gen_ai.provider.name",
@@ -43,10 +40,7 @@
     {
       "kind": "tool_call",
       "name": "execute_tool {gen_ai.tool.name}",
-      "required": [
-        "gen_ai.operation.name",
-        "gen_ai.tool.name"
-      ],
+      "required": ["gen_ai.operation.name", "gen_ai.tool.name"],
       "attrs": [
         "gen_ai.operation.name",
         "gen_ai.tool.name",
@@ -59,9 +53,7 @@
     {
       "kind": "stage",
       "name": "invoke_agent {gen_ai.agent.name}",
-      "required": [
-        "gen_ai.operation.name"
-      ],
+      "required": ["gen_ai.operation.name"],
       "attrs": [
         "gen_ai.operation.name",
         "gen_ai.agent.name",

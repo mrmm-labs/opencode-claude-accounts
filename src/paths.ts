@@ -20,6 +20,7 @@ export type DataFile =
   | "credit-denials.json"
   | "reserve-allows.json"
   | "requests.jsonl"
+  | "otel-spool.jsonl"
   | "debug.log"
   | "selection.txt"
   | "locks"

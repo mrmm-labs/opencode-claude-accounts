@@ -73,8 +73,8 @@ describe("a model call span", () => {
   it("has no cost key when the cost is unknown and no usage key without usage", () => {
     const a = modelCallAttrs({ model: "m", usage: null })
     assert.deepEqual(check("model_call", a, OWN), [])
-    assert.ok(!("agent.cost.usd" in a))
-    assert.ok(!("gen_ai.usage.input_tokens" in a))
+    assert.equal(a["agent.cost.usd"], undefined)
+    assert.equal(a["gen_ai.usage.input_tokens"], undefined)
   })
 
   it("leaves out the old names", () => {
@@ -85,12 +85,17 @@ describe("a model call span", () => {
       "gen_ai.usage.cache_write_tokens",
     ])
       assert.ok(!(old in a), old)
+    assert.ok(!("claude_accounts.cost_usd" in a))
   })
 })
 
 describe("a tool call span", () => {
   it("stays inside the contract", () => {
-    const a = toolCallAttrs({ tool: "bash", callID: "call_1", session: "ses_1" })
+    const a = toolCallAttrs({
+      tool: "bash",
+      callID: "call_1",
+      session: "ses_1",
+    })
     assert.deepEqual(check("tool_call", a, OWN), [])
     assert.equal(a["gen_ai.operation.name"], "execute_tool")
   })
@@ -99,7 +104,9 @@ describe("a tool call span", () => {
 describe("no span carries content", () => {
   it("holds for every key the two builders can produce", () => {
     const keys = new Set([
-      ...Object.keys(modelCallAttrs({ model: "m", session: "s", usage, cost: 1 })),
+      ...Object.keys(
+        modelCallAttrs({ model: "m", session: "s", usage, cost: 1 }),
+      ),
       ...Object.keys(toolCallAttrs({ tool: "t", callID: "c", session: "s" })),
     ])
     for (const k of keys) assert.ok(!contract.forbidden.includes(k), k)
@@ -118,7 +125,11 @@ describe("TRACEPARENT", () => {
   })
 
   it("puts the spans of a session under the job's trace and span", () => {
-    const body = encode([span(), span({ parentId: "1111111111111111" })], "x", tp) as any
+    const body = encode(
+      [span(), span({ parentId: "1111111111111111" })],
+      "x",
+      tp,
+    ) as any
     const [a, b] = body.resourceSpans[0].scopeSpans[0].spans
     assert.equal(a.traceId, "0af7651916cd43dd8448eb211c80319c")
     assert.equal(b.traceId, a.traceId)
@@ -127,8 +138,13 @@ describe("TRACEPARENT", () => {
   })
 
   it("falls back to the session trace when the value is malformed or all zero", () => {
-    for (const bad of ["", "garbage", "00-" + "0".repeat(32) + "-b7ad6b7169203331-01"]) {
-      const a = (encode([span()], "x", bad) as any).resourceSpans[0].scopeSpans[0].spans[0]
+    for (const bad of [
+      "",
+      "garbage",
+      "00-" + "0".repeat(32) + "-b7ad6b7169203331-01",
+    ]) {
+      const a = (encode([span()], "x", bad) as any).resourceSpans[0]
+        .scopeSpans[0].spans[0]
       assert.match(a.traceId, /^[0-9a-f]{32}$/)
       assert.notEqual(a.traceId, "0af7651916cd43dd8448eb211c80319c")
       assert.equal(a.parentSpanId, undefined)
