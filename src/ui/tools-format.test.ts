@@ -8,6 +8,7 @@ import {
   classifySelection,
   parseWindowMs,
   reserveRefusal,
+  spoolStatusLine,
 } from "./tools-format.ts"
 
 describe("classifySelection", () => {
@@ -114,6 +115,36 @@ describe("cache lines", () => {
     assert.equal(
       cacheLine(b.global),
       "90% reused · input cost 80% lower · 10 req · no misses",
+    )
+  })
+})
+
+describe("spoolStatusLine", () => {
+  const h = {
+    size: 2 * 1_048_576,
+    cap: 64 * 1_048_576,
+    dropped: 3,
+    growth: 512 * 1024,
+    sinceMs: 3 * 3_600_000,
+    nearCap: false,
+    fastGrowth: false,
+  }
+
+  it("says nothing when tracing is off and nothing is spooled", () => {
+    assert.equal(spoolStatusLine({ ...h, size: 0 }, false), "")
+  })
+
+  it("shows size, cap, drops and growth when tracing is on", () => {
+    assert.equal(
+      spoolStatusLine(h, true),
+      "otel spool:  2.0 MB of 64.0 MB, 3 lines dropped since start, +512 KB in 3h",
+    )
+  })
+
+  it("shows a spooled file even with tracing off, and its warnings", () => {
+    assert.match(
+      spoolStatusLine({ ...h, nearCap: true, fastGrowth: true }, false),
+      /WARNING: over 80% of the cap; growing faster than 16\.0 MB\/day/,
     )
   })
 })

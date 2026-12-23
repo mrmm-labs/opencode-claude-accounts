@@ -1278,7 +1278,10 @@ in the environment (a job that starts OpenCode sets it), the spans join that tra
 the spans with no parent hang under its span. With no collector listening (or a 5xx or
 429 answer) the spans are appended to `otel-spool.jsonl` in the plugin's data folder,
 capped at 64 MB with the oldest lines dropped first, and replayed in order once the
-collector answers; the session is not slowed.
+collector answers; the session is not slowed. `claude_accounts_status` shows an `otel spool:`
+line when tracing is on or the spool is not empty: its size, cap, lines dropped since the
+process started and growth since a baseline at most a day old. It adds a warning past 80%
+of the cap or above 16 MB of growth a day, the sign of a collector that has been down too long.
 
 To try it locally:
 

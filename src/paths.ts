@@ -21,6 +21,7 @@ export type DataFile =
   | "reserve-allows.json"
   | "requests.jsonl"
   | "otel-spool.jsonl"
+  | "otel-spool-sample.json"
   | "debug.log"
   | "selection.txt"
   | "locks"
