@@ -96,19 +96,48 @@ const otlpAttrs = (attrs: Record<string, Attr>) =>
     .filter(([, v]) => v !== undefined && v !== "")
     .map(([key, v]) => ({ key, value: { stringValue: String(v) } }))
 
+/** Duration bucket bounds in seconds; without buckets histogram_quantile has only +Inf. */
+export const DURATION_BOUNDS = [0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300]
+
+/** OTLP per-bucket (not cumulative) counts: bucket i holds (bounds[i-1], bounds[i]]. */
+const bucketCounts = (values: number[]): string[] => {
+  const n = Array<number>(DURATION_BOUNDS.length + 1).fill(0)
+  for (const v of values) {
+    const i = DURATION_BOUNDS.findIndex((b) => v <= b)
+    n[i < 0 ? DURATION_BOUNDS.length : i]!++
+  }
+  return n.map(String)
+}
+
 /** The OTLP/JSON body for a batch: one delta data point per metric and attribute set. */
 export function encodeMetrics(points: readonly Point[]): object {
   const groups = new Map<
     string,
-    { p: Point; sum: number; count: number; from: number; to: number }
+    {
+      p: Point
+      sum: number
+      count: number
+      from: number
+      to: number
+      values: number[]
+    }
   >()
   for (const p of points) {
     const k = JSON.stringify([p.name, otlpAttrs(p.attrs)])
     const g = groups.get(k)
-    if (!g) groups.set(k, { p, sum: p.value, count: 1, from: p.at, to: p.at })
+    if (!g)
+      groups.set(k, {
+        p,
+        sum: p.value,
+        count: 1,
+        from: p.at,
+        to: p.at,
+        values: [p.value],
+      })
     else {
       g.sum += p.value
       g.count++
+      g.values.push(p.value)
       g.from = Math.min(g.from, p.at)
       g.to = Math.max(g.to, p.at)
     }
@@ -121,7 +150,12 @@ export function encodeMetrics(points: readonly Point[]): object {
         startTimeUnixNano: `${Math.round(g.from)}000000`,
         timeUnixNano: `${Math.round(g.to)}000000`,
         ...(KIND[name].histogram
-          ? { count: String(g.count), sum: g.sum }
+          ? {
+              count: String(g.count),
+              sum: g.sum,
+              explicitBounds: DURATION_BOUNDS,
+              bucketCounts: bucketCounts(g.values),
+            }
           : { asDouble: g.sum }),
       }))
     if (!dataPoints.length) return undefined
