@@ -78,17 +78,11 @@ import {
   SessionTracer,
   toolCallAttrs,
 } from "./otel.ts"
-import { Spool } from "./spool.ts"
-import { dataFile } from "./paths.ts"
+import { otelSpool } from "./spool.ts"
 
 // Tracing state. Session metadata comes from OpenCode's events and chat hooks;
 // the exporter is a no-op until `otel.endpoint` is set.
-const otel = new Exporter(
-  () => getConfig().otel,
-  fetch,
-  2000,
-  new Spool(dataFile("otel-spool.jsonl")),
-)
+const otel = new Exporter(() => getConfig().otel, fetch, 2000, otelSpool())
 const tracer = new SessionTracer()
 const meta = (id: string) => tracer.info(id)
 const sessionAttrs = (id: string | undefined) => {

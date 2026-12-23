@@ -61,7 +61,10 @@ import {
   cacheSessionLines,
   parseWindowMs,
   reserveRefusal,
+  spoolStatusLine,
 } from "./tools-format.ts"
+import { otelSpool, spoolHealth } from "../spool.ts"
+import { dataFile } from "../paths.ts"
 import {
   credentialState,
   maybeRotate,
@@ -168,6 +171,11 @@ export const claudeAccountsTools = {
         "",
         "accounts (* = serving this session):",
       ]
+      const spool = spoolStatusLine(
+        spoolHealth(otelSpool(), dataFile("otel-spool-sample.json")),
+        Boolean(cfg.otel.endpoint),
+      )
+      if (spool) lines.splice(lines.length - 2, 0, spool)
 
       const ceilingLabel = (id: string): string => {
         const c5 = ceilingFor(cfg, id, "5h")

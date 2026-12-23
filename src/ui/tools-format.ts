@@ -14,6 +14,8 @@ import {
   type CacheBreakdown,
   type CacheSummary,
 } from "../balance/cache-stats.ts"
+import { SPOOL_GROWTH_BUDGET_BYTES, type SpoolHealth } from "../spool.ts"
+import { fmtBytes } from "../tui/chip.ts"
 
 export type SelectionKind =
   | { kind: "none" }
@@ -107,4 +109,22 @@ export function cacheLine(s: CacheSummary): string {
       ? "no misses"
       : `${s.misses} miss${s.misses === 1 ? "" : "es"}${cause ? `, mostly ${MISS_CAUSE_LABEL[cause]}` : ""}`
   return `${Math.round(s.hitRate * 100)}% reused · input cost ${Math.round(s.saved * 100)}% lower · ${s.requests} req · ${misses}`
+}
+
+/**
+ * The status tool's spool line, or "" when tracing is off and nothing is spooled,
+ * so a setup without tracing shows nothing new.
+ */
+export function spoolStatusLine(h: SpoolHealth, tracing: boolean): string {
+  if (!tracing && h.size === 0) return ""
+  const sign = h.growth < 0 ? "-" : "+"
+  const growth = h.sinceMs
+    ? `, ${sign}${fmtBytes(Math.abs(h.growth))} in ${Math.round(h.sinceMs / 3_600_000)}h`
+    : ""
+  const warn = [
+    h.nearCap && "over 80% of the cap",
+    h.fastGrowth &&
+      `growing faster than ${fmtBytes(SPOOL_GROWTH_BUDGET_BYTES)}/day`,
+  ].filter(Boolean)
+  return `otel spool:  ${fmtBytes(h.size)} of ${fmtBytes(h.cap)}, ${h.dropped} lines dropped since start${growth}${warn.length ? ` — WARNING: ${warn.join("; ")}` : ""}`
 }
