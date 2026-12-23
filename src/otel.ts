@@ -7,6 +7,7 @@
  * output or message text, which can hold secrets.
  */
 import { createHash, randomBytes } from "node:crypto"
+import { readFileSync, statSync } from "node:fs"
 
 import type { Spool } from "./spool.ts"
 
@@ -14,6 +15,52 @@ export type OtelConfig = {
   /** OTLP/HTTP base URL, e.g. http://localhost:4318. Empty turns tracing off. */
   endpoint: string
   headers?: Record<string, string>
+  /** A 0600 file of `k=v,k2=v2` pairs (the OTEL_EXPORTER_OTLP_HEADERS format); wins over `headers`. */
+  headersFile?: string
+  /** Put the session title (derived from the first prompt) on spans. Off by default. */
+  includeSessionTitle?: boolean
+}
+
+/**
+ * The headers in `path`, or why they were refused. A problem names the file and the fault,
+ * never a value: it is shown in the status tool.
+ */
+export function readHeadersFile(path: string): {
+  headers?: Record<string, string>
+  problem?: string
+} {
+  try {
+    if (statSync(path).mode & 0o077)
+      return { problem: `${path} is readable by group or others; chmod 600 it` }
+    const headers: Record<string, string> = {}
+    const pairs = readFileSync(path, "utf8").split(/[,\n]/)
+    for (const [i, pair] of pairs.entries()) {
+      if (!pair.trim()) continue
+      const at = pair.indexOf("=")
+      const key = pair.slice(0, at).trim()
+      if (!/^[\w!#$%&'*+.^`|~-]+$/.test(key))
+        return { problem: `${path}: malformed pair ${i + 1}` }
+      try {
+        headers[key] = decodeURIComponent(pair.slice(at + 1).trim())
+      } catch {
+        return { problem: `${path}: malformed pair ${i + 1}` }
+      }
+    }
+    return { headers }
+  } catch (e) {
+    return {
+      problem: `${path}: ${(e as NodeJS.ErrnoException).code ?? "unreadable"}`,
+    }
+  }
+}
+
+/** Literal headers merged with the file's, or undefined when the file is refused (send nothing). */
+export function resolveHeaders(
+  c: OtelConfig,
+): Record<string, string> | undefined {
+  if (!c.headersFile) return { ...c.headers }
+  const f = readHeadersFile(c.headersFile)
+  return f.headers ? { ...c.headers, ...f.headers } : undefined
 }
 
 export type Attr = string | number | boolean | undefined
@@ -152,10 +199,13 @@ export class Exporter {
 
   /** True when the collector took the body; false when it should be tried again later. */
   private async send(c: OtelConfig, body: string): Promise<boolean> {
+    // A refused headers file sends nothing; the batch waits in the spool for a fixed file.
+    const headers = resolveHeaders(c)
+    if (!headers) return false
     try {
       const r = await this.post(`${c.endpoint.replace(/\/+$/, "")}/v1/traces`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...c.headers },
+        headers: { "content-type": "application/json", ...headers },
         body,
         signal: AbortSignal.timeout(5000),
       })

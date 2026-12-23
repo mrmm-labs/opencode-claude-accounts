@@ -26,7 +26,11 @@ describe("otel.headersFile", () => {
   })
 
   it("parses k=v pairs, URL-decodes values and keeps = inside a value", () => {
-    const p = file("ok", `Authorization=Bearer%20${SECRET}, X-Org = a%2Cb\n`, 0o600)
+    const p = file(
+      "ok",
+      `Authorization=Bearer%20${SECRET}, X-Org = a%2Cb\n`,
+      0o600,
+    )
     assert.deepEqual(readHeadersFile(p), {
       headers: { Authorization: `Bearer ${SECRET}`, "X-Org": "a,b" },
     })
