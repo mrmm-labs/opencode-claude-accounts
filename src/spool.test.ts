@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { describe, it } from "node:test"
 
 import { Exporter } from "./otel.ts"
-import { Spool } from "./spool.ts"
+import { Spool, spoolHealth } from "./spool.ts"
 
 const file = () =>
   join(mkdtempSync(join(tmpdir(), "spool-")), "otel-spool.jsonl")
@@ -112,5 +112,57 @@ describe("Exporter with a spool", () => {
     ex.add(span("one"))
     await ex.flush()
     assert.throws(() => statSync(p))
+  })
+})
+
+describe("spoolHealth", () => {
+  const H = 3_600_000
+  const setup = (cap = 1000) => {
+    const p = file()
+    return {
+      s: new Spool(p, cap),
+      sample: p.replace(/\.jsonl$/, "-sample.json"),
+    }
+  }
+
+  it("takes a baseline on the first call and reports growth against it", () => {
+    const { s, sample } = setup()
+    const first = spoolHealth(s, sample, 0)
+    assert.deepEqual(first, {
+      size: 0,
+      cap: 1000,
+      dropped: 0,
+      growth: 0,
+      sinceMs: 0,
+      nearCap: false,
+      fastGrowth: false,
+    })
+    s.append("x".repeat(99))
+    const later = spoolHealth(s, sample, 3 * H)
+    assert.equal(later.size, 100)
+    assert.equal(later.growth, 100)
+    assert.equal(later.sinceMs, 3 * H)
+  })
+
+  it("flags a spool over 80% of its cap", () => {
+    const { s, sample } = setup(100)
+    s.append("x".repeat(80))
+    assert.equal(spoolHealth(s, sample, 0).nearCap, true)
+  })
+
+  it("flags growth over the daily budget, scaled to a day", () => {
+    const { s, sample } = setup()
+    spoolHealth(s, sample, 0, 50)
+    s.append("x".repeat(59))
+    assert.equal(spoolHealth(s, sample, H, 50).fastGrowth, true)
+    assert.equal(spoolHealth(s, sample, H, 100).fastGrowth, false)
+  })
+
+  it("rolls the baseline once it is a day old", () => {
+    const { s, sample } = setup()
+    spoolHealth(s, sample, 0)
+    s.append("x".repeat(9))
+    assert.equal(spoolHealth(s, sample, 25 * H).growth, 10)
+    assert.equal(spoolHealth(s, sample, 26 * H).growth, 0)
   })
 })
