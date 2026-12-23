@@ -73,13 +73,22 @@ import {
   costUsd,
   Exporter,
   mcpServer,
+  modelCallAttrs,
   newSpanId,
   SessionTracer,
+  toolCallAttrs,
 } from "./otel.ts"
+import { Spool } from "./spool.ts"
+import { dataFile } from "./paths.ts"
 
 // Tracing state. Session metadata comes from OpenCode's events and chat hooks;
 // the exporter is a no-op until `otel.endpoint` is set.
-const otel = new Exporter(() => getConfig().otel)
+const otel = new Exporter(
+  () => getConfig().otel,
+  fetch,
+  2000,
+  new Spool(dataFile("otel-spool.jsonl")),
+)
 const tracer = new SessionTracer()
 const meta = (id: string) => tracer.info(id)
 const sessionAttrs = (id: string | undefined) => {
@@ -923,7 +932,7 @@ const plugin: PluginWithOptions = async (
       const failed = (output?.metadata as { error?: unknown } | undefined)
         ?.error
       otel.add({
-        name: `tool ${input.tool}`,
+        name: `execute_tool ${input.tool}`,
         session: input.sessionID,
         traceSession: tracer.root(input.sessionID),
         service: server ? `mcp/${server}` : tracer.service(input.sessionID),
@@ -934,8 +943,11 @@ const plugin: PluginWithOptions = async (
         ...(failed ? { error: String(failed).slice(0, 120) } : {}),
         attrs: {
           ...sessionAttrs(input.sessionID),
-          "gen_ai.tool.name": input.tool,
-          "gen_ai.tool.call.id": input.callID,
+          ...toolCallAttrs({
+            tool: input.tool,
+            callID: input.callID,
+            session: input.sessionID,
+          }),
           "mcp.server": server,
           // Size only: tool output can hold secrets.
           "tool.output.bytes":
@@ -1661,23 +1673,18 @@ const plugin: PluginWithOptions = async (
                   "opencode.agent":
                     agent ??
                     sessionAttrs(ocSessionId ?? undefined)["opencode.agent"],
-                  "gen_ai.system": "anthropic",
-                  "gen_ai.request.model": modelId,
-                  "gen_ai.usage.input_tokens": usage?.input,
-                  "gen_ai.usage.output_tokens": usage?.output,
-                  "gen_ai.usage.cache_read_tokens": usage?.cacheRead,
-                  "gen_ai.usage.cache_write_tokens": usage
-                    ? usage.cacheWrite + usage.cacheWrite1h
-                    : undefined,
+                  ...modelCallAttrs({
+                    model: modelId,
+                    session: ocSessionId ?? undefined,
+                    usage,
+                    cost: usage ? costUsd(modelId, usage) : undefined,
+                  }),
                   "http.response.status_code": response.status,
                   "claude_accounts.account": account,
                   "claude_accounts.steps": steps.join(","),
                   "claude_accounts.time_to_headers_ms": headersAt - startedAt,
                   // Plugin work before the request left: account choice, body rewrite, refresh.
                   "claude_accounts.plugin_overhead_ms": startedAt - enteredAt,
-                  "claude_accounts.cost_usd": usage
-                    ? costUsd(modelId, usage)
-                    : undefined,
                   "claude_accounts.cache_bust": sid
                     ? tracer.cacheBust(sid, usage?.cacheRead)
                     : undefined,

@@ -1,0 +1,74 @@
+{
+  "convention": "open-telemetry/semantic-conventions-genai",
+  "version": "v0.1.0",
+  "extension_prefix": "agent.",
+  "forbidden": [
+    "gen_ai.input.messages",
+    "gen_ai.output.messages",
+    "gen_ai.system_instructions",
+    "gen_ai.tool.definitions",
+    "gen_ai.prompt.variables",
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result"
+  ],
+  "spans": [
+    {
+      "kind": "model_call",
+      "name": "{gen_ai.operation.name} {gen_ai.request.model}",
+      "required": ["gen_ai.operation.name", "gen_ai.provider.name"],
+      "attrs": [
+        "gen_ai.operation.name",
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.conversation.id",
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.cache_write.input_tokens",
+        "gen_ai.response.id",
+        "gen_ai.response.finish_reasons",
+        "gen_ai.response.time_to_first_chunk",
+        "error.type",
+        "gen_ai.input.messages_ref",
+        "gen_ai.output.messages_ref",
+        "gen_ai.system_instructions_ref",
+        "agent.cost.usd",
+        "agent.cache.hit"
+      ]
+    },
+    {
+      "kind": "tool_call",
+      "name": "execute_tool {gen_ai.tool.name}",
+      "required": ["gen_ai.operation.name", "gen_ai.tool.name"],
+      "attrs": [
+        "gen_ai.operation.name",
+        "gen_ai.tool.name",
+        "gen_ai.tool.call.id",
+        "gen_ai.tool.type",
+        "gen_ai.conversation.id",
+        "error.type"
+      ]
+    },
+    {
+      "kind": "stage",
+      "name": "invoke_agent {gen_ai.agent.name}",
+      "required": ["gen_ai.operation.name"],
+      "attrs": [
+        "gen_ai.operation.name",
+        "gen_ai.agent.name",
+        "gen_ai.agent.id",
+        "gen_ai.conversation.id",
+        "error.type",
+        "gen_ai.input.messages_ref",
+        "gen_ai.output.messages_ref",
+        "gen_ai.system_instructions_ref",
+        "agent.role",
+        "agent.fingerprint",
+        "agent.job",
+        "agent.stage",
+        "agent.round"
+      ]
+    }
+  ]
+}

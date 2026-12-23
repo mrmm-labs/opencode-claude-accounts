@@ -1259,20 +1259,26 @@ asked for it; a subagent's chat spans hang under the parent session's `task`
 call.
 
 - `chat <model>`: from the request to the end of the stream, with
-  `claude_accounts.time_to_headers_ms`, token counts (`gen_ai.usage.*`), the
+  `claude_accounts.time_to_headers_ms`, token counts (`gen_ai.usage.*`, with `gen_ai.usage.cache_read.input_tokens` and `gen_ai.usage.cache_write.input_tokens`), the
   account, the plugin's steps and the 5h/weekly utilisation it saw, the list-price
-  cost (`claude_accounts.cost_usd`), the plugin's own time before the request left
+  cost (`agent.cost.usd`, absent when the model has no list price), the plugin's own time before the request left
   (`claude_accounts.plugin_overhead_ms`) and `claude_accounts.cache_bust` (read
   under half of the session's previous request).
-- `tool <name>`: from OpenCode's before hook to its after hook, with
+- `execute_tool <name>`: from OpenCode's before hook to its after hook, with
   `mcp.server` for an MCP tool and the output size. A failed call carries the
   error status.
 
 Every span has `session.id`, `opencode.agent`, `opencode.session.title` and
 `opencode.session.parent`. Spans never carry tool arguments, tool output or
 message text, which can hold secrets. Calls an agent makes from inside a code
-tool show as that one tool's span. Spans are posted every 2 s; with no
-collector listening they are dropped and the session is not slowed.
+tool show as that one tool's span. Spans are posted every 2 s. The names of model and tool spans follow the
+OpenTelemetry GenAI conventions (`gen_ai.operation.name`, `gen_ai.provider.name`,
+`gen_ai.conversation.id`); what they lack is under `agent.*`. When `TRACEPARENT` is set
+in the environment (a job that starts OpenCode sets it), the spans join that trace and
+the spans with no parent hang under its span. With no collector listening (or a 5xx or
+429 answer) the spans are appended to `otel-spool.jsonl` in the plugin's data folder,
+capped at 64 MB with the oldest lines dropped first, and replayed in order once the
+collector answers; the session is not slowed.
 
 To try it locally:
 
