@@ -35,6 +35,24 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.3.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.2.0...v5.3.0) (2026-12-23)
+
+
+### Features
+
+* **capacity:** burn and subagent capacity tools for dispatchers ([#50](https://github.com/mrmm-labs/opencode-claude-accounts/issues/50)) ([4067d35](https://github.com/mrmm-labs/opencode-claude-accounts/commit/4067d35ec968d0f7b404256f83541d688d4b1be1))
+* **capacity:** project the 7d window in burn and capacity ([#55](https://github.com/mrmm-labs/opencode-claude-accounts/issues/55)) ([c8e2eea](https://github.com/mrmm-labs/opencode-claude-accounts/commit/c8e2eeaeaf1d7ff964e9523b155954ebd372b94e))
+* **otel:** GenAI span names, TRACEPARENT and a disk spool ([#57](https://github.com/mrmm-labs/opencode-claude-accounts/issues/57)) ([61e1311](https://github.com/mrmm-labs/opencode-claude-accounts/commit/61e1311eb62e2e3501fcbd3aa053ed02a949347c))
+* **otel:** show the span spool in claude_accounts_status ([#58](https://github.com/mrmm-labs/opencode-claude-accounts/issues/58)) ([387314b](https://github.com/mrmm-labs/opencode-claude-accounts/commit/387314b49df2cfc926d65ac81a4aa0b603277351))
+* **tui:** burn KPI section, today's spend against the same hours of the last 7 days ([#47](https://github.com/mrmm-labs/opencode-claude-accounts/issues/47)) ([ecde672](https://github.com/mrmm-labs/opencode-claude-accounts/commit/ecde672c07e811d9c786a59793795c3c5fcc8040))
+
+
+### Bug Fixes
+
+* **balance:** recover a re-login and never bind on a reset window ([#56](https://github.com/mrmm-labs/opencode-claude-accounts/issues/56)) ([319e37c](https://github.com/mrmm-labs/opencode-claude-accounts/commit/319e37c74dbfde11b46a34f864ec4ce47981517d))
+* **balance:** take over an unreadable lock once it is stale ([#53](https://github.com/mrmm-labs/opencode-claude-accounts/issues/53)) ([662af88](https://github.com/mrmm-labs/opencode-claude-accounts/commit/662af884dbb075127752cdf745a9b84ca49f7b52))
+* treat pending-approvals banner as volatile system text ([#52](https://github.com/mrmm-labs/opencode-claude-accounts/issues/52)) ([666a872](https://github.com/mrmm-labs/opencode-claude-accounts/commit/666a872df8ff736c41cf4d32cc286d1ddb2c5197))
+
 ## [5.2.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.1.1...v5.2.0) (2026-12-01)
 
 
