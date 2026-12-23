@@ -165,20 +165,29 @@ const retryable = (r: unknown): boolean => {
  * Buffers spans and posts them every few seconds. A post that fails (no connection, 5xx, 429) goes to
  * the spool, if there is one, and is replayed in order before the next batch; without a spool it is dropped.
  */
-export class Exporter {
-  private queue: Span[] = []
+export class Exporter<T = Span> {
+  private queue: T[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private config: () => OtelConfig | undefined
   private post: (url: string, init: RequestInit) => Promise<unknown>
   private everyMs: number
   private spool: Spool | undefined
+  private path: string
+  private encode: (batch: T[]) => object
 
   constructor(
     config: () => OtelConfig | undefined,
     post: (url: string, init: RequestInit) => Promise<unknown> = fetch,
     everyMs = 2000,
     spool?: Spool,
+    /** Where and how to post: traces by default, `/v1/metrics` for the metrics exporter. */
+    kind: { path: string; encode: (batch: T[]) => object } = {
+      path: "/v1/traces",
+      encode: (b) => encode(b as Span[]),
+    },
   ) {
+    this.path = kind.path
+    this.encode = kind.encode
     this.config = config
     this.post = post
     this.everyMs = everyMs
@@ -187,7 +196,7 @@ export class Exporter {
     process.once?.("beforeExit", () => void this.flush())
   }
 
-  add(span: Span): void {
+  add(span: T): void {
     if (!this.config()?.endpoint) return
     if (this.queue.length >= MAX_QUEUE) this.queue.shift()
     this.queue.push(span)
@@ -203,12 +212,15 @@ export class Exporter {
     const headers = resolveHeaders(c)
     if (!headers) return false
     try {
-      const r = await this.post(`${c.endpoint.replace(/\/+$/, "")}/v1/traces`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body,
-        signal: AbortSignal.timeout(5000),
-      })
+      const r = await this.post(
+        `${c.endpoint.replace(/\/+$/, "")}${this.path}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body,
+          signal: AbortSignal.timeout(5000),
+        },
+      )
       return !retryable(r)
     } catch {
       return false
@@ -220,7 +232,7 @@ export class Exporter {
     const c = this.config()
     const batch = this.queue.splice(0)
     if (!c?.endpoint || !batch.length) return
-    const body = JSON.stringify(encode(batch))
+    const body = JSON.stringify(this.encode(batch))
     const spool = this.spool
     if (!spool) {
       await this.send(c, body)

@@ -79,11 +79,26 @@ import {
   SessionTracer,
   toolCallAttrs,
 } from "./otel.ts"
-import { otelSpool } from "./spool.ts"
+import {
+  encodeMetrics,
+  modelMetrics,
+  toolMetric,
+  type Point,
+} from "./otel-metrics.ts"
+import { otelSpool, Spool } from "./spool.ts"
+import { dataFile } from "./paths.ts"
 
 // Tracing state. Session metadata comes from OpenCode's events and chat hooks;
 // the exporter is a no-op until `otel.endpoint` is set.
 const otel = new Exporter(() => getConfig().otel, fetch, 2000, otelSpool())
+// Metrics share the endpoint and headers; their own spool, so a replay goes to /v1/metrics.
+const metrics = new Exporter<Point>(
+  () => getConfig().otel,
+  fetch,
+  10_000,
+  new Spool(dataFile("otel-metrics-spool.jsonl")),
+  { path: "/v1/metrics", encode: encodeMetrics },
+)
 const tracer = new SessionTracer()
 const meta = (id: string) => tracer.info(id)
 const sessionAttrs = (id: string | undefined) =>
@@ -923,6 +938,7 @@ const plugin: PluginWithOptions = async (
       const server = mcpServer(input.tool)
       const failed = (output?.metadata as { error?: unknown } | undefined)
         ?.error
+      metrics.add(toolMetric({ tool: input.tool, ok: !failed, at: Date.now() }))
       otel.add({
         name: `execute_tool ${input.tool}`,
         session: input.sessionID,
@@ -1649,6 +1665,16 @@ const plugin: PluginWithOptions = async (
                   "claude_accounts.account": account,
                 },
               })
+              for (const p of modelMetrics({
+                model: modelId,
+                agent: agent ?? undefined,
+                status: response.status,
+                usage,
+                cost: usage ? costUsd(modelId, usage) : undefined,
+                seconds: (endedAt - startedAt) / 1000,
+                at: endedAt,
+              }))
+                metrics.add(p)
               otel.add({
                 name: `chat ${modelId}`,
                 session: sid,
