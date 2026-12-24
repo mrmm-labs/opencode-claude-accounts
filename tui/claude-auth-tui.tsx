@@ -824,7 +824,7 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
         1 / 24,
         (latest.created_at - rows[0]!.created_at) / 86_400_000,
       ),
-      opus: /opus/.test(latest.model),
+      model: latest.model,
       instructionTokens: comp?.instructions,
       toolTokens: comp?.tools,
       avgContext:

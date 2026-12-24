@@ -148,7 +148,9 @@ describe("weekly window", () => {
     const c = near()
     for (const m of c.models) {
       assert.equal(m.safe.at, 0, m.family)
-      assert.equal(m.binds, "7d", m.family)
+      assert.equal(m.by.week, 0, m.family)
+      // Opus burns twice Sonnet's share, so its 5h window can be full as well.
+      assert.notEqual(m.binds, "5h", m.family)
     }
   })
 

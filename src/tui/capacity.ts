@@ -30,6 +30,7 @@
  *    dispatcher, or the model-advisor plugin's rules, choose.
  */
 import { costUsd } from "../otel.ts"
+import { priceOf } from "../prices.ts"
 import { formatDuration } from "../balance/index.ts"
 import { recentRate } from "./forecast.ts"
 import {
@@ -55,10 +56,12 @@ export const CAPACITY_MAX = 12
 export const PRIOR_WEIGHT = 3
 /** Share of one account's 5h window an agent burns per hour while it runs, on Sonnet, before any data. */
 export const DEFAULT_PACE = 0.1
+const toSonnet = (family: Family) =>
+  priceOf(family)!.input / priceOf("sonnet")!.input
 const PRICE_RATIO: Record<Family, number> = {
-  haiku: 1 / 3,
+  haiku: toSonnet("haiku"),
   sonnet: 1,
-  opus: 5 / 3,
+  opus: toSonnet("opus"),
   other: 1,
 }
 const DEFAULT_TOTAL: Record<Complexity, number> = {

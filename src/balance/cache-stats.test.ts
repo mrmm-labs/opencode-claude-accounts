@@ -232,10 +232,10 @@ describe("cacheImpact", () => {
       row({ at: T0 + 3000 }),
     ])
     assert.equal(i.requests, 3, "rows without tokens are skipped")
-    // 1.25*1000 + (0.05*1000 + 2*100) + 0.1*1000
-    assert.equal(i.cost, 1250 + 250 + 100)
+    // 1.25*1000 + (0.1*1000 + 2*100) + 0.1*1000
+    assert.equal(i.cost, 1250 + 300 + 100)
     assert.equal(i.noCache, 3100)
-    assert.ok(Math.abs(i.saved - (1 - 1600 / 3100)) < 1e-9)
+    assert.ok(Math.abs(i.saved - (1 - 1650 / 3100)) < 1e-9)
     assert.deepEqual(i.byCause, { "first-request": { n: 1, tokens: 1000 } })
     assert.deepEqual(i.ttl1h, { requests: 1, writes: 100 })
     assert.equal(i.contextEdited, 1)
