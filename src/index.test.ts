@@ -1100,6 +1100,103 @@ export function buildAccountLabels(creds) { return creds.map((_, i) => \`Account
     }
   })
 
+  it("loads credentials on the first request after start-up timed out", async () => {
+    const originalHome = process.env.HOME
+    const originalFetch = globalThis.fetch
+    const originalWarn = console.warn
+    process.env.HOME = await mkdtemp(
+      join(tmpdir(), "opencode-claude-auth-home-"),
+    )
+    console.warn = () => {}
+
+    try {
+      const tempDir = await mkdtemp(
+        join(tmpdir(), "opencode-claude-auth-slow-"),
+      )
+      await copySourceFiles(tempDir)
+      await writeFile(
+        join(tempDir, "keychain.ts"),
+        `import { KeychainTimeoutError } from "./keychain-timeouts.ts"
+let reads = 0
+const credentials = { accessToken: "late", refreshToken: "r", expiresAt: ${Date.now() + 3_600_000} }
+export const PRIMARY_SERVICE = "Claude Code-credentials"
+export function readAllClaudeAccounts() {
+  if (++reads <= 4) throw new KeychainTimeoutError(PRIMARY_SERVICE)
+  return [{ label: "Account 1", source: PRIMARY_SERVICE, credentials }]
+}
+export function refreshAccount() { return credentials }
+export function writeBackCredentials() { return true }
+export function buildAccountLabels(c) { return c.map(() => "Account 1") }
+`,
+        "utf8",
+      )
+      const module = (await import(
+        pathToFileURL(join(tempDir, "index.ts")).href
+      )) as typeof import("./index.ts")
+      let authorization: string | null = null
+      globalThis.fetch = (async (_: unknown, init?: RequestInit) => {
+        authorization = new Headers(init?.headers).get("authorization")
+        return new Response("ok")
+      }) as typeof fetch
+
+      const plugin = await module.default({} as never)
+      const typedPlugin = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typedPlugin.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+      await authConfig.fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: JSON.stringify({ model: "claude-haiku-4-5", messages: [] }),
+      })
+      assert.equal(authorization, "Bearer late")
+    } finally {
+      globalThis.fetch = originalFetch
+      console.warn = originalWarn
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  })
+
+  it("a rescan keeps a known account whose entry timed out", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "opencode-claude-auth-scan-"))
+    await copySourceFiles(tempDir)
+    await writeFile(
+      join(tempDir, "keychain.ts"),
+      `import { timedOutSources } from "./keychain-timeouts.ts"
+const account = (source) => ({ label: source, source, credentials: { accessToken: "a", refreshToken: "r", expiresAt: 1 } })
+export const PRIMARY_SERVICE = "Claude Code-credentials"
+export function readAllClaudeAccounts() {
+  timedOutSources.add("slow")
+  return [account("quick")]
+}
+export function refreshAccount() { return null }
+export function writeBackCredentials() { return true }
+export function buildAccountLabels(c) { return c.map(() => "Account") }
+`,
+      "utf8",
+    )
+    const credentials = (await import(
+      pathToFileURL(join(tempDir, "credentials.ts")).href
+    )) as typeof import("./credentials.ts")
+    const known = (source: string) => ({
+      label: source,
+      source,
+      credentials: { accessToken: "a", refreshToken: "r", expiresAt: 1 },
+    })
+    credentials.initAccounts([known("quick"), known("slow"), known("removed")])
+
+    assert.deepEqual(
+      credentials.refreshAccountsList(true).map((x) => x.source),
+      ["quick", "slow"],
+    )
+  })
+
   it("auth fetch forwards original input URL unchanged", async () => {
     const originalNow = Date.now
     const originalSetTimeout = globalThis.setTimeout
