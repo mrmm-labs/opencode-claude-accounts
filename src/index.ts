@@ -52,6 +52,11 @@ import {
   refreshAccount,
   type ClaudeAccount,
 } from "./keychain.ts"
+import {
+  KeychainTimeoutError,
+  loadWithRetry,
+  timedOutSources,
+} from "./keychain-timeouts.ts"
 import { initLogger, log } from "./logger.ts"
 import { COMMIT, VERSION } from "./version.ts"
 import { emitNotice, setNoticeSink } from "./notify.ts"
@@ -498,8 +503,10 @@ const plugin: PluginWithOptions = async (
   initLogger({ config: initialConfig })
 
   let accounts: ClaudeAccount[] = []
+  // Start-up gave up on a slow Keychain; the first request tries again.
+  let loadTimedOut = false
   try {
-    accounts = readAllClaudeAccounts()
+    accounts = await loadWithRetry(readAllClaudeAccounts)
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err)
     log("plugin_init_error", { error })
@@ -507,12 +514,13 @@ const plugin: PluginWithOptions = async (
       "opencode-claude-auth: Failed to read Claude Code credentials:",
       error,
     )
-    return {}
+    if (!(err instanceof KeychainTimeoutError)) return {}
+    loadTimedOut = true
   }
 
   initAccounts(accounts)
 
-  const defaultAccountSource = accounts[0]?.source ?? null
+  let defaultAccountSource = accounts[0]?.source ?? null
 
   /**
    * Prefix a switcher row with that account's quota, e.g.
@@ -575,7 +583,7 @@ const plugin: PluginWithOptions = async (
     }
   }
 
-  if (accounts.length > 0) {
+  const startAccounts = () => {
     const persistedSource = loadPersistedAccountSource()
     // Auto, a chosen preset, or a preset named in the config all mean "the
     // strategy owns the choice" — so honour it at start-up rather than sitting
@@ -792,6 +800,14 @@ const plugin: PluginWithOptions = async (
       // what makes the switcher current when it is opened.
       topUpQuota("sync-tick")
 
+      if (timedOutSources.size > 0) {
+        try {
+          refreshAccountsList(true)
+        } catch {
+          // Tried again on the next tick.
+        }
+      }
+
       // Rotate on the timer too, not only after a response. Without this a
       // spent account is discovered by the NEXT request, which pays for the
       // discovery; on an idle session the move can happen before you type.
@@ -836,6 +852,31 @@ const plugin: PluginWithOptions = async (
       accounts: listAccounts,
       read: (a) => refreshAccount(a.source, a.configDir),
     })
+  }
+
+  let lateLoad: Promise<void> | null = null
+  const loadLate = () =>
+    (lateLoad ??= loadWithRetry(readAllClaudeAccounts)
+      .then((loaded) => {
+        loadTimedOut = false
+        if (loaded.length === 0) return
+        accounts = loaded
+        initAccounts(accounts)
+        defaultAccountSource = accounts[0]!.source
+        startAccounts()
+      })
+      .catch((err: unknown) => {
+        loadTimedOut = err instanceof KeychainTimeoutError
+        log("plugin_late_load_error", {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+      .finally(() => {
+        lateLoad = null
+      }))
+
+  if (accounts.length > 0) {
+    startAccounts()
   } else {
     log("plugin_init_no_accounts", { reason: "no credentials found" })
     console.warn(
@@ -1047,6 +1088,7 @@ const plugin: PluginWithOptions = async (
           baseURL: "https://api.anthropic.com/v1",
           async fetch(input: RequestInfo | URL, init?: RequestInit) {
             const enteredAt = Date.now()
+            if (loadTimedOut) await loadLate()
             // Which session is this? Per-session binding lets parallel
             // subagents — each its own session — run on different accounts
             // instead of queueing on one. Resolved per request against that

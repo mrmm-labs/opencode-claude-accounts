@@ -9,6 +9,7 @@ import {
 } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { KeychainTimeoutError, timedOutSources } from "./keychain-timeouts.ts"
 import { log } from "./logger.ts"
 
 export interface ClaudeCredentials {
@@ -99,10 +100,7 @@ function readKeychainService(serviceName: string): string | null {
         service: serviceName,
         errorType: "timeout",
       })
-      throw new Error(
-        "Keychain read timed out. This can happen on macOS Tahoe. Try restarting Keychain Access.",
-        { cause: err },
-      )
+      throw new KeychainTimeoutError(serviceName, { cause: err })
     }
     if (error.status === 36) {
       log("keychain_read_error", {
@@ -209,6 +207,9 @@ function listClaudeKeychainServices(): string[] {
       error: "Failed to list keychain services",
       message: err instanceof Error ? err.message : String(err),
     })
+    if ((err as { code?: string }).code === "ETIMEDOUT") {
+      timedOutSources.add("dump-keychain")
+    }
     return [PRIMARY_SERVICE]
   }
 }
@@ -376,6 +377,7 @@ export function readAllClaudeAccounts(): ClaudeAccount[] {
     return [{ label, source: "file", configDir, credentials: creds }]
   }
 
+  timedOutSources.clear()
   const services = listClaudeKeychainServices()
   const keychainAccounts: Array<{
     source: string
@@ -384,7 +386,14 @@ export function readAllClaudeAccounts(): ClaudeAccount[] {
   }> = []
 
   for (const svc of services) {
-    const raw = readKeychainService(svc)
+    let raw: string | null
+    try {
+      raw = readKeychainService(svc)
+    } catch (err) {
+      if (!(err instanceof KeychainTimeoutError)) throw err
+      timedOutSources.add(svc)
+      continue
+    }
     if (!raw) continue
     const creds = parseCredentials(raw)
     if (!creds) continue
@@ -400,7 +409,11 @@ export function readAllClaudeAccounts(): ClaudeAccount[] {
     const configDir =
       process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")
     const creds = readCredentialsFile(configDir)
-    if (!creds) return []
+    if (!creds) {
+      const [slow] = timedOutSources
+      if (slow) throw new KeychainTimeoutError(slow)
+      return []
+    }
     const email = readEmailFromConfigDir(configDir)
     const [label] = buildAccountLabels([creds], [email])
     return [{ label, source: "file", configDir, credentials: creds }]

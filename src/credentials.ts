@@ -21,6 +21,7 @@ import {
 import { resetExcludedBetas } from "./betas.ts"
 import { emitNotice } from "./notify.ts"
 import { acquireRefreshLock } from "./refresh-lock.ts"
+import { KeychainTimeoutError, timedOutSources } from "./keychain-timeouts.ts"
 import { log } from "./logger.ts"
 import { dataFile } from "./paths.ts"
 
@@ -136,7 +137,21 @@ export function refreshAccountsList(force = false): ClaudeAccount[] {
     allAccounts = scan.list
     return allAccounts
   }
-  const fresh = readAllClaudeAccounts()
+  let fresh: ClaudeAccount[]
+  try {
+    fresh = readAllClaudeAccounts()
+  } catch (err) {
+    if (!(err instanceof KeychainTimeoutError) || allAccounts.length === 0) {
+      throw err
+    }
+    fresh = []
+  }
+  // A slow entry is not a removed one. A slow listing hides any of them.
+  for (const known of allAccounts) {
+    const slow =
+      timedOutSources.has(known.source) || timedOutSources.has("dump-keychain")
+    if (slow && !fresh.some((a) => a.source === known.source)) fresh.push(known)
+  }
   scan.at = Date.now()
   if (fresh.length === 0 && allAccounts.length > 0) {
     // Transient empty read (e.g. keychain race while the claude CLI rewrites

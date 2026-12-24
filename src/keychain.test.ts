@@ -27,6 +27,7 @@ import {
 async function loadKeychainWithMockedSecurity(
   securityDump: string,
   keychainEntries: Record<string, string>,
+  failures: Record<string, number | "timeout"> = {},
 ): Promise<{
   readAllClaudeAccounts: () => Array<{
     label: string
@@ -66,7 +67,18 @@ async function loadKeychainWithMockedSecurity(
     `const securityDump = ${JSON.stringify(securityDump)}
 const keychainEntries = ${JSON.stringify(keychainEntries)}
 
+const failures = ${JSON.stringify(failures)}
+function fail(name) {
+  const failure = failures[name]
+  if (failure === undefined) return
+  const error = new Error("security failed")
+  if (failure === "timeout") error.code = "ETIMEDOUT"
+  else error.status = failure
+  throw error
+}
+
 export function execSync(command) {
+  fail(command.includes("dump-keychain") ? "dump" : /-s "([^"]+)"/.exec(command)?.[1])
   if (command.includes("dump-keychain")) return securityDump
   if (command.includes("find-generic-password")) {
     const match = command.match(/-s "([^"]+)"/)
@@ -100,6 +112,13 @@ export function execFileSync(file, args) {
     "utf8",
   )
 
+  for (const file of ["keychain-timeouts.ts", "refresh-lock.ts", "paths.ts"]) {
+    await writeFile(
+      join(tempDir, file),
+      await readFile(new URL(`./${file}`, import.meta.url), "utf8"),
+      "utf8",
+    )
+  }
   await writeFile(tempKeychain, rewritten, "utf8")
   const keychainModule = await import(pathToFileURL(tempKeychain).href)
   return keychainModule as {
@@ -1031,5 +1050,54 @@ describe("config dir suffix — trailing slash", () => {
         suffix,
       )
     }
+  })
+})
+
+describe("readAllClaudeAccounts with a slow or refused entry", () => {
+  const blob = JSON.stringify({
+    claudeAiOauth: {
+      accessToken: "at",
+      refreshToken: "rt",
+      expiresAt: 4_000_000_000_000,
+    },
+  })
+  const dump = '"Claude Code-credentials"\n"Claude Code-credentials-0000000a"\n'
+  const entries = {
+    "Claude Code-credentials": blob,
+    "Claude Code-credentials-0000000a": blob,
+  }
+  const load = (failures: Record<string, number | "timeout">) =>
+    loadKeychainWithMockedSecurity(dump, entries, failures)
+
+  it("keeps the other accounts when one entry times out", async () => {
+    const m = await load({ "Claude Code-credentials": "timeout" })
+    assert.deepEqual(
+      m.readAllClaudeAccounts().map((a) => a.source),
+      ["Claude Code-credentials-0000000a"],
+    )
+  })
+
+  it("reports a timeout when nothing could be read", async () => {
+    const m = await load({
+      "Claude Code-credentials": "timeout",
+      "Claude Code-credentials-0000000a": "timeout",
+    })
+    const home = process.env.HOME
+    const configDir = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), "no-such-claude-dir")
+    try {
+      assert.throws(() => m.readAllClaudeAccounts(), {
+        name: "KeychainTimeoutError",
+      })
+    } finally {
+      process.env.HOME = home
+      if (configDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = configDir
+    }
+  })
+
+  it("does not treat a denied entry as a timeout", async () => {
+    const m = await load({ "Claude Code-credentials": 128 })
+    assert.throws(() => m.readAllClaudeAccounts(), /denied/)
   })
 })
