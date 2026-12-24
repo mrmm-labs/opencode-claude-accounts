@@ -72,6 +72,12 @@ export const config: ModelConfig = {
     sonnet: {
       exclude: ["effort-2025-11-24"],
     },
+    // Haiku 5.5 takes output_config.effort, with no beta header:
+    // https://platform.claude.com/docs/en/build-with-claude/effort
+    // Older Haiku rejects it. Must stay ahead of "haiku".
+    "haiku-5-5": {
+      exclude: ["effort-2025-11-24"],
+    },
     haiku: {
       exclude: ["effort-2025-11-24"],
       disableEffort: true,
