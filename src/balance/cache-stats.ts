@@ -14,6 +14,7 @@
  * No I/O, no clock — the caller supplies the rows already ordered.
  */
 
+import { cacheReadRatio } from "../prices.ts"
 import { accountKey } from "./account-key.ts"
 
 /** The minimum a request row needs to be classified. */
@@ -191,7 +192,6 @@ export type CacheImpact = CacheStats & {
 
 // Anthropic multipliers on the input price: read 0.05x on Opus 5.x, 0.1x on
 // the rest; 5m write 1.25x, 1h write 2x.
-const readPrice = (model: string) => (model.includes("opus") ? 0.05 : 0.1)
 
 /** cacheStats plus the money side: cost vs no cache, misses by cause, TTL and context-edit usage. */
 export function cacheImpact(rows: readonly CacheRow[]): CacheImpact {
@@ -218,7 +218,7 @@ export function cacheImpact(rows: readonly CacheRow[]): CacheImpact {
   for (const r of withTokens) {
     cost +=
       r.input +
-      readPrice(r.model) * r.cacheRead +
+      cacheReadRatio(r.model) * r.cacheRead +
       1.25 * r.cacheWrite +
       2 * r.cacheWrite1h
     noCache += r.input + r.cacheRead + r.cacheWrite + r.cacheWrite1h
@@ -352,7 +352,7 @@ export function cacheBreakdown(
       acc.uncached += r.input
       acc.cost +=
         r.input +
-        readPrice(r.model) * r.cacheRead +
+        cacheReadRatio(r.model) * r.cacheRead +
         1.25 * r.cacheWrite +
         2 * r.cacheWrite1h
       acc.noCache += r.input + r.cacheRead + write

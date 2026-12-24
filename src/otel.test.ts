@@ -192,7 +192,7 @@ describe("encode by service", () => {
 })
 
 describe("costUsd", () => {
-  it("prices by model family at list price", () => {
+  it("prices by model and version at list price", () => {
     const u = {
       input: 1_000_000,
       output: 0,
@@ -200,14 +200,14 @@ describe("costUsd", () => {
       cacheWrite: 0,
       cacheWrite1h: 0,
     }
-    assert.equal(costUsd("claude-opus-5-5", u), 5)
+    assert.equal(costUsd("claude-opus-5-5", u), 4)
     assert.equal(
       costUsd("claude-sonnet-5-5", { ...u, input: 0, output: 1_000_000 }),
-      15,
+      10,
     )
     assert.equal(
       costUsd("claude-haiku-5-5", { ...u, input: 0, cacheRead: 1_000_000 }),
-      0.1,
+      0.05,
     )
     assert.equal(
       costUsd("claude-opus-5-5", {
@@ -216,7 +216,7 @@ describe("costUsd", () => {
         cacheWrite: 1_000_000,
         cacheWrite1h: 1_000_000,
       }),
-      16.25,
+      13,
     )
     assert.equal(costUsd("gpt-x", u), undefined)
   })

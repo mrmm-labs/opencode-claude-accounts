@@ -9,6 +9,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 
+import { priceOf } from "./prices.ts"
 import type { Spool } from "./spool.ts"
 
 export type OtelConfig = {
@@ -394,16 +395,7 @@ export class SessionTracer {
   }
 }
 
-const PRICE: [RegExp, number][] = [
-  [/opus/, 5],
-  [/sonnet/, 3],
-  [/haiku/, 1],
-]
-
-/**
- * List-price USD of one request: input $/Mtok by model family, output 5x,
- * cache read 0.1x, cache writes 1.25x (5 min) and 2x (1 h).
- */
+/** List-price USD of one request; undefined for a model with no known price. */
 export function costUsd(
   model: string,
   u: {
@@ -414,14 +406,17 @@ export function costUsd(
     cacheWrite1h: number
   },
 ): number | undefined {
-  const p = PRICE.find(([re]) => re.test(model))?.[1]
-  if (p === undefined) return undefined
+  const p = priceOf(
+    model,
+    u.input + u.cacheRead + u.cacheWrite + u.cacheWrite1h,
+  )
+  if (!p) return undefined
   return (
-    (u.input * p +
-      u.output * 5 * p +
-      u.cacheRead * 0.1 * p +
-      u.cacheWrite * 1.25 * p +
-      u.cacheWrite1h * 2 * p) /
+    (u.input * p.input +
+      u.output * p.output +
+      u.cacheRead * p.cacheRead +
+      u.cacheWrite * p.write5m +
+      u.cacheWrite1h * p.write1h) /
     1e6
   )
 }

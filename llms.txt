@@ -56,6 +56,8 @@ Runtime facts worth knowing before reading code:
 - [src/transforms.ts](src/transforms.ts): body/stream transforms for API compatibility.
 - [src/betas.ts](src/betas.ts): anthropic-beta header management and long-context fallback.
 - [src/model-config.ts](src/model-config.ts): per-model configuration.
+- [src/prices.ts](src/prices.ts): list prices by model family and version, read by
+  telemetry cost, cache statistics, advice and the capacity prior.
 
 ## Presentation (fork-owned)
 

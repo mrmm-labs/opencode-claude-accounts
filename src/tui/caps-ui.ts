@@ -20,6 +20,7 @@ import type {
   MissCause,
 } from "../balance/index.ts"
 import { MISS_CAUSE_LABEL } from "../balance/index.ts"
+import { cacheReadRatio } from "../prices.ts"
 import { SEP } from "./chip.ts"
 import { si, type Row } from "./tokens.ts"
 
@@ -422,7 +423,7 @@ export function optimizationRows(
 /**
  * The documented price multipliers, as fractions of a fresh input token.
  *
- *  - A cache READ costs 0.05× on Opus 5.5, 0.1× on the rest — so re-reading a
+ *  - A cache READ costs a per-model fraction (see prices.ts), so re-reading a
  *    warm prefix is nearly free, and a miss that rewrites it is not.
  *  - A 5-minute cache WRITE costs 1.25×, a 1-hour write 2×.
  *
@@ -432,7 +433,6 @@ export function optimizationRows(
  * both reduce to.
  */
 export const PRICE = {
-  cacheRead: { opus: 0.05, other: 0.1 },
   write5m: 1.25,
   write1h: 2,
 } as const
@@ -455,8 +455,8 @@ export type AdviceInput = {
   cache: CacheStats
   /** Days the stats cover, for the per-day rate. At least a fraction. */
   spanDays: number
-  /** Is the binding model Opus 5.5? Decides the cache-read multiplier. */
-  opus?: boolean
+  /** The model in use; decides the cache-read multiplier. Sonnet when unknown. */
+  model?: string
   /** Tokens in the instruction block re-sent on every miss, if known. */
   instructionTokens?: number
   /** Tokens in the tool list re-sent on every miss, if known. */
@@ -562,7 +562,7 @@ export function rankedAdvice(input: AdviceInput): Advice[] {
     add(
       "context editing",
       `avg context ~${si(input.avgContext)} over the ${si(input.contextTrigger)} trigger \u2192 consider enabling`,
-      over * (input.opus ? PRICE.cacheRead.opus : PRICE.cacheRead.other),
+      over * cacheReadRatio(input.model ?? "sonnet"),
       "ok",
     )
   }
