@@ -306,6 +306,17 @@ describe("transforms", () => {
     assert.ok(parsed.system.length >= 2)
   })
 
+  it("transformBody keeps output_config.effort for Haiku 5.5", () => {
+    const out = transformBody(
+      JSON.stringify({
+        model: "claude-haiku-5-5",
+        output_config: { effort: "high" },
+        messages: [],
+      }),
+    )
+    assert.equal(JSON.parse(out as string).output_config.effort, "high")
+  })
+
   it("transformBody strips output_config.effort for haiku", () => {
     const input = JSON.stringify({
       model: "claude-haiku-4-5-20251001",
