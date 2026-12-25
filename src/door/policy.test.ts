@@ -2,7 +2,12 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import type { AccountQuota } from "../balance/index.ts"
-import { judge, parseDoorPolicy, parseRunMinutes, type AccountPolicy } from "./policy.ts"
+import {
+  judge,
+  parseDoorPolicy,
+  parseRunMinutes,
+  type AccountPolicy,
+} from "./policy.ts"
 
 const NOW = 1_800_000_000
 const lent: AccountPolicy = {

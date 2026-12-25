@@ -84,7 +84,8 @@ async function main(sock: string, upstream?: string): Promise<void> {
   if (statSync(dirname(sock)).mode & 0o077) {
     throw new Error("door: the socket's folder must be open to its owner only")
   }
-  initLogger({ config: getConfig() })
+  // Settings beside the socket win over those in OpenCode's folder.
+  initLogger({ config: getConfig(dirname(sock)) })
   const door = openDoor({
     fetchImpl: patientFetch(),
     ...(upstream ? { upstream: upstreamOf(upstream) } : {}),

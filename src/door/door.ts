@@ -58,6 +58,7 @@ import {
   currentReading,
   judge,
   parseDoorPolicy,
+  parseRunMinutes,
   type AccountPolicy,
 } from "./policy.ts"
 
@@ -123,6 +124,8 @@ const LOGIN_DOWN_MS = 5 * 60_000
 const UNKNOWN_WAIT_S = 5 * 60
 const PROBE_AGE_S = 10 * 60
 const RENEW_BEFORE_MS = 60_000
+/** How long a lent login must outlive a run of fixed length. */
+const RUN_MARGIN_MS = 15 * 60_000
 /** Paid for apart from the allowance on some accounts. */
 const PAID_BETA = "context-1m-2025-08-07"
 /** The request fields a job may send. Every other one may cost apart from the allowance. */
@@ -251,6 +254,9 @@ export function openDoor(options: DoorOptions = {}): Door {
     ((a: ClaudeAccount, thresholdMs: number) =>
       // Rather no renewal than a login in a process argument.
       storesPrivately(a.source) ? renewAccount(a, thresholdMs) : null)
+  const runMinutes = parseRunMinutes(getConfig().door)
+  const runEnds =
+    runMinutes === undefined ? undefined : now() + runMinutes * 60_000
   const nowS = (): number => Math.floor(now() / 1000)
   const jobs = new Map<string, Job>()
   const loginDown = new Map<string, number>()
@@ -289,6 +295,32 @@ export function openDoor(options: DoorOptions = {}): Door {
     return find()
   }
 
+  /** Go on with a login that another process stored; never make a new one. */
+  function adopt(a: ClaudeAccount): ClaudeCredentials | null {
+    const stored = accounts().find((k) => k.source === a.source)?.credentials
+    return stored &&
+      stored.accessToken !== a.credentials.accessToken &&
+      stored.expiresAt > now() + RENEW_BEFORE_MS
+      ? stored
+      : null
+  }
+
+  if (runEnds !== undefined) {
+    const enabled = Object.values(parseDoorPolicy(getConfig().door)).filter(
+      (p) => p.enabled,
+    )
+    const list = lent()
+    // Worded without the account or the time: the message goes to a log.
+    if (enabled.length === 0 || list.length < enabled.length) {
+      throw new Error("door: a lent login was not found")
+    }
+    if (list.some((a) => a.credentials.expiresAt < runEnds + RUN_MARGIN_MS)) {
+      throw new Error(
+        "door: a lent login ends before this run would; renew it, or set a shorter door.runMinutes",
+      )
+    }
+  }
+
   /**
    * The account's access token, renewed when it is about to end or when it is
    * the one Claude `refused`. Another call may have renewed that one already.
@@ -303,10 +335,13 @@ export function openDoor(options: DoorOptions = {}): Door {
     }
     let got: ClaudeCredentials | "busy" | null = null
     try {
-      got = renew(
-        a,
-        held === refused ? Number.POSITIVE_INFINITY : RENEW_BEFORE_MS,
-      )
+      got =
+        runEnds === undefined
+          ? renew(
+              a,
+              held === refused ? Number.POSITIVE_INFINITY : RENEW_BEFORE_MS,
+            )
+          : adopt(a)
     } catch {
       // An unreadable source is a login that does not work now.
     }
@@ -456,6 +491,15 @@ export function openDoor(options: DoorOptions = {}): Door {
     // A token is at least one byte of text; what media holds only Claude knows.
     let fits = !isMessage || (bytes <= MAX_FREE_PROMPT && !hasMedia(sent))
 
+    if (runEnds !== undefined && now() >= runEnds) {
+      return refuse(
+        res,
+        403,
+        "permission_error",
+        "the time set for this run is over",
+        { "x-door-login": "past the time set for this run" },
+      )
+    }
     const list = lent()
     await readUse(list)
 
