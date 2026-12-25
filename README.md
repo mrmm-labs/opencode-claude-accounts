@@ -529,7 +529,8 @@ can open. It prints `ready`, then takes:
 | `DELETE /jobs/<job>` |                                | 204; the pass stops at once    |
 
 A job may send only plain model calls: its own tools, no fast mode, service tier or
-server tools. A prompt over 200,000 tokens is refused unless paid extra is booked for it.
+server tools. A prompt over 200,000 tokens, or with an image or document given by link, is refused unless
+paid extra is booked for it.
 When its pass expires, the job's address closes and calls under way end.
 
 When every lent account is at its limit, a call gets a 429 with
