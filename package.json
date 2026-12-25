@@ -63,6 +63,10 @@
       "types": "./dist/hooks.d.ts",
       "import": "./dist/hooks.js"
     },
+    "./door": {
+      "types": "./dist/door/door.d.ts",
+      "import": "./dist/door/door.js"
+    },
     "./tui": "./tui/claude-auth-tui.tsx"
   },
   "publishConfig": {

@@ -4,38 +4,38 @@
 
 "Reuses" means the door calls the same function as the plugin. "Own test" is a case in `src/door/*.test.ts`.
 
-| Lesson | Evidence | In the door |
-| --- | --- | --- |
-| A refresh token works once: whoever renews second logs the first one out | `src/refresh-lock.ts`, `src/refresh-lock.test.ts` | Reuses `renewAccount`; new two-process test `src/renew-race.test.ts` |
-| The lock must cover the store, not only the token request | found here: `refreshIfNeeded` released before `writeBackCredentials` | Fixed in the shared code; same test |
-| A lock taken by check-then-write can be taken twice | found here: `acquireRefreshLock` | Fixed in the shared code (link of a finished file); same test |
-| A dead or unreadable lock must not block forever | 662af88 (#53), `src/balance/file-lock.test.ts` | Reuses |
-| Re-read the source before renewing; it may hold a newer login | 319e37c (#56), `src/credentials.test.ts` | Reuses `renewAccount` |
-| A 401 can come for a token that still looks valid | `forceRefreshActiveAccount`, `src/credentials.test.ts` | Reuses `renewAccount`; own test: one renewal, one retry |
-| Lending another account's token hides whose quota is spent | 0558ccb (#43) | Not used: the door never lends or calls the CLI; own test on account credit |
-| Renew an expired token before asking for its usage | 82b1e15, `src/balance/probe-targets.test.ts` | Reuses `probeTargets` and `refreshQuotas` |
-| The usage endpoint allows about one call an hour, shared by all processes | `claimProbe`, `src/balance/quota.test.ts` | Reuses |
-| A session stays on its account, or its prompt cache is lost | 27f95c0 (#19), `src/balance/sessions.ts` | Own rule (per job, in memory); own test |
-| Move only when the account refuses; then not back at once | `src/balance/rotate.ts`, `eject` | Reuses `eject`; own test |
-| Every account spent: say until when, do not spin | 99c83bd, 64033c7, 1dea269, ADR 0003 | Own rule (refuse with a time); own test counts upstream calls |
-| Short 429 and 529 are retried in place; a long `retry-after` is not waited out | `fetchWithRetry`, `src/index.test.ts` | Reuses; own test per code |
-| 5h and weekly windows both bind | `src/balance/balancer.test.ts` | Own check of both; own test at the edge |
-| A window past its reset says nothing about now | 319e37c (#56), `hasPassedReset` | Reuses, with the opposite answer: read again, not "0% used" |
-| No reading means "usable" for the plugin | `assess` | Opposite: unknown or old is not available; own test |
-| The operator's ceilings and reserved quota | `src/balance/caps.ts` | Reuses `ceilingFor`: the lower of ceiling and door limit |
-| "Extra usage enabled" does not mean it can pay | `creditHeadroom`, `src/balance/quota.test.ts` | Reuses, behind an explicit opt-in and a daily maximum; own test |
-| Prices differ by model, version and context size | 448df7f (#64), `src/prices.ts` | Reuses `priceOf` |
-| Streams must reach the client as they arrive, and an abort must reach Claude | `src/v2.ts`, `src/v2.test.ts` | Own test for both |
-| Usage of an aborted stream is incomplete | `src/balance/sse-usage.ts` | Reuses the parser; own rule: the worst case stays booked |
-| Headers and betas are built in one place | 02624da, `buildRequestHeaders` | Reuses `src/request.ts`; own test on what arrives |
-| A beta the account cannot use is dropped and the call retried | `src/betas.ts` | Reuses the list; the exclusion is per request, so jobs do not affect each other |
-| Volatile system text breaks the prompt cache | 666a872 (#52), 947b0f7 (#31) | Reuses `prepareBody` |
-| Effort rules differ per model | 7fff60d (#65) | Reuses `model-config` through `prepareBody` |
-| A loopback server is reachable by every local process and by web pages | 25efe25 (#67), `src/v2-proxy-auth.test.ts` | Own pass, Host and Origin checks; own test |
-| A busy Keychain read can time out | 1f8c47b (#66) | Reuses `readAllClaudeAccounts`; a failure is a login fault, not a lost job |
-| Redaction works by key name, at the top level only | `AGENTS.md` section 5, `src/logger.test.ts` | Flat log fields, no error text from upstream; own scan for the fake login |
-| Shared state files need a lock | 11a7add, ADR 0004 | Reuses `withFileLock` |
-| Usage is recorded per account and session | `src/balance/usage.ts` | Reuses `recordRequest`, session `door:<job>` |
+| Lesson                                                                         | Evidence                                                             | In the door                                                                     |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| A refresh token works once: whoever renews second logs the first one out       | `src/refresh-lock.ts`, `src/refresh-lock.test.ts`                    | Reuses `renewAccount`; new two-process test `src/renew-race.test.ts`            |
+| The lock must cover the store, not only the token request                      | found here: `refreshIfNeeded` released before `writeBackCredentials` | Fixed in the shared code; same test                                             |
+| A lock taken by check-then-write can be taken twice                            | found here: `acquireRefreshLock`                                     | Fixed in the shared code (link of a finished file); same test                   |
+| A dead or unreadable lock must not block forever                               | 662af88 (#53), `src/balance/file-lock.test.ts`                       | Reuses                                                                          |
+| Re-read the source before renewing; it may hold a newer login                  | 319e37c (#56), `src/credentials.test.ts`                             | Reuses `renewAccount`                                                           |
+| A 401 can come for a token that still looks valid                              | `forceRefreshActiveAccount`, `src/credentials.test.ts`               | Reuses `renewAccount`; own test: one renewal, one retry                         |
+| Lending another account's token hides whose quota is spent                     | 0558ccb (#43)                                                        | Not used: the door never lends or calls the CLI; own test on account credit     |
+| Renew an expired token before asking for its usage                             | 82b1e15, `src/balance/probe-targets.test.ts`                         | Reuses `probeTargets` and `refreshQuotas`                                       |
+| The usage endpoint allows about one call an hour, shared by all processes      | `claimProbe`, `src/balance/quota.test.ts`                            | Reuses                                                                          |
+| A session stays on its account, or its prompt cache is lost                    | 27f95c0 (#19), `src/balance/sessions.ts`                             | Own rule (per job, in memory); own test                                         |
+| Move only when the account refuses; then not back at once                      | `src/balance/rotate.ts`, `eject`                                     | Reuses `eject`; own test                                                        |
+| Every account spent: say until when, do not spin                               | 99c83bd, 64033c7, 1dea269, ADR 0003                                  | Own rule (refuse with a time); own test counts upstream calls                   |
+| Short 429 and 529 are retried in place; a long `retry-after` is not waited out | `fetchWithRetry`, `src/index.test.ts`                                | Reuses; own test per code                                                       |
+| 5h and weekly windows both bind                                                | `src/balance/balancer.test.ts`                                       | Own check of both; own test at the edge                                         |
+| A window past its reset says nothing about now                                 | 319e37c (#56), `hasPassedReset`                                      | Reuses, with the opposite answer: read again, not "0% used"                     |
+| No reading means "usable" for the plugin                                       | `assess`                                                             | Opposite: unknown or old is not available; own test                             |
+| The operator's ceilings and reserved quota                                     | `src/balance/caps.ts`                                                | Reuses `ceilingFor`: the lower of ceiling and door limit                        |
+| "Extra usage enabled" does not mean it can pay                                 | `creditHeadroom`, `src/balance/quota.test.ts`                        | Reuses, behind an explicit opt-in and a daily maximum; own test                 |
+| Prices differ by model, version and context size                               | 448df7f (#64), `src/prices.ts`                                       | Reuses `priceOf`                                                                |
+| Streams must reach the client as they arrive, and an abort must reach Claude   | `src/v2.ts`, `src/v2.test.ts`                                        | Own test for both                                                               |
+| Usage of an aborted stream is incomplete                                       | `src/balance/sse-usage.ts`                                           | Reuses the parser; own rule: the worst case stays booked                        |
+| Headers and betas are built in one place                                       | 02624da, `buildRequestHeaders`                                       | Reuses `src/request.ts`; own test on what arrives                               |
+| A beta the account cannot use is dropped and the call retried                  | `src/betas.ts`                                                       | Reuses the list; the exclusion is per request, so jobs do not affect each other |
+| Volatile system text breaks the prompt cache                                   | 666a872 (#52), 947b0f7 (#31)                                         | Reuses `prepareBody`                                                            |
+| Effort rules differ per model                                                  | 7fff60d (#65)                                                        | Reuses `model-config` through `prepareBody`                                     |
+| A loopback server is reachable by every local process and by web pages         | 25efe25 (#67), `src/v2-proxy-auth.test.ts`                           | Own pass, Host and Origin checks; own test                                      |
+| A busy Keychain read can time out                                              | 1f8c47b (#66)                                                        | Reuses `readAllClaudeAccounts`; a failure is a login fault, not a lost job      |
+| Redaction works by key name, at the top level only                             | `AGENTS.md` section 5, `src/logger.test.ts`                          | Flat log fields, no error text from upstream; own scan for the fake login       |
+| Shared state files need a lock                                                 | 11a7add, ADR 0004                                                    | Reuses `withFileLock`                                                           |
+| Usage is recorded per account and session                                      | `src/balance/usage.ts`                                               | Reuses `recordRequest`, session `door:<job>`                                    |
 
 ## Shape
 
@@ -61,14 +61,14 @@ Paid extra is considered only where the account allows it and only once a window
 
 ## Failures
 
-| Upstream | Door |
-| --- | --- |
-| 401 | renew once and retry; then set the account aside |
-| 403 | set the account aside, try the next |
-| 429 | retry in place while short; then set aside, try the next |
-| 529, 5xx | retry 529 in place; then hand the answer on (every account shares the service) |
-| no account left | 429, `x-door-wait-until` (unix seconds), `x-door-unsent: 1` |
-| no login works | 403, `x-door-login`, `x-door-unsent: 1` |
+| Upstream        | Door                                                                           |
+| --------------- | ------------------------------------------------------------------------------ |
+| 401             | renew once and retry; then set the account aside                               |
+| 403             | set the account aside, try the next                                            |
+| 429             | retry in place while short; then set aside, try the next                       |
+| 529, 5xx        | retry 529 in place; then hand the answer on (every account shares the service) |
+| no account left | 429, `x-door-wait-until` (unix seconds), `x-door-unsent: 1`                    |
+| no login works  | 403, `x-door-login`, `x-door-unsent: 1`                                        |
 
 ## Tunnel for a Linux host (not built)
 
