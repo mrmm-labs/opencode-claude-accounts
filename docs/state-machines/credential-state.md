@@ -25,4 +25,4 @@ stateDiagram-v2
 | to `refreshable` | expired and `refreshToken` set                     | `src/balance/rotate.ts:206`     |
 | to `unusable`    | no `accessToken`, or expired and no `refreshToken` | `src/balance/rotate.ts:203,206` |
 
-Renewal is done on the request path and in the probe (`src/balance/quota.ts:425-433`, `renew`); this page only tracks what `credentialState()` reports.
+Renewal is done on the request path, in the door (`src/door/door.ts`) and in the probe (`src/balance/quota.ts:425-433`, `renew`). All of them go through `renewAccount()`, which holds the per-account lock over read, renew and store. This page only tracks what `credentialState()` reports.

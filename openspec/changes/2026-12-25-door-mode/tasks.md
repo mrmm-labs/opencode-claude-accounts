@@ -4,15 +4,15 @@
 
 ## 2. Shared code
 
-- [ ] 2.1 `renewAccount`, exclusive lock, private Keychain write; two-process test
-- [ ] 2.2 `request.ts` out of `index.ts`
+- [x] 2.1 `renewAccount`, exclusive lock, private Keychain write; two-process test
+- [x] 2.2 `request.ts` out of `index.ts`
 
 ## 3. Door
 
-- [ ] 3.1 Policy and paid-extra ledger
-- [ ] 3.2 Pass, listener, sending, answers
-- [ ] 3.3 Control socket and package export
-- [ ] 3.4 Docs: README, architecture, state machine, limits
+- [x] 3.1 Policy and paid-extra ledger
+- [x] 3.2 Pass, listener, sending, answers
+- [x] 3.3 Control socket and package export
+- [x] 3.4 Docs: README, architecture, state machine, limits
 
 ## 4. Ship
 

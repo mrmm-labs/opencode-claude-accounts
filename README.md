@@ -491,6 +491,47 @@ A rotation is deliberately **not** persisted. The file behind the switcher holds
 the account _you_ chose; letting one OpenCode window's exhaustion rewrite it
 would move every other window too, and would erase a pin you set on purpose.
 
+## Door mode: lending accounts to jobs
+
+An automation host on the same machine can let its jobs use your accounts without
+giving them a login. The door is a separate process of this package. It opens an
+address on 127.0.0.1 and a temporary pass for each job, chooses the account, renews
+its login and sends the call the way the plugin does.
+
+Nothing is lent until you enable an account in `claude-auth.jsonc`:
+
+```jsonc
+{
+  "door": {
+    "accounts": {
+      "<account id>": {
+        "enabled": true,
+        "limit5h": "85%", // default
+        "limit7d": "85%", // default
+        "paidExtra": false, // default
+        // "paidExtraDailyMaxUsd": 5 // required when paidExtra is true
+      },
+    },
+  },
+}
+```
+
+These limits apply to jobs only; they do not change how your own sessions choose an
+account. An account whose use is unknown or out of date is not lent. An unknown
+setting, or paid extra without a daily maximum, stops the door from starting.
+
+Start it with `node dist/door/main.js <socket>`, with the socket in a folder only you
+can open. It prints `ready`, then takes:
+
+| Call                 | Body                           | Answer                         |
+| -------------------- | ------------------------------ | ------------------------------ |
+| `POST /jobs`         | `{ job, models, ttlSeconds? }` | `{ baseURL, pass, expiresAt }` |
+| `DELETE /jobs/<job>` |                                | 204; the pass stops at once    |
+
+When every lent account is at its limit, a call gets a 429 with
+`x-door-wait-until` (Unix seconds), so the host can pause the job until then. From
+code, import `openDoor` from `opencode-claude-accounts/door`.
+
 ## In the TUI
 
 The plugin that owns the accounts cannot draw anything: `PluginInput.tui` is
