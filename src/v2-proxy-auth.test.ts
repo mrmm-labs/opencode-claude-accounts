@@ -53,18 +53,21 @@ before(async () => {
     config: { logLevel: "debug" },
   })
   const { ctx, draft } = context()
-  cleanup = (await setup(ctx as never, (async () => ({
-    auth: {
-      provider: "anthropic",
-      loader: async () => ({
-        fetch: async (url: string, init: RequestInit) => {
-          calls.push({ url, init })
-          return respond()
-        },
-      }),
-      methods: [],
-    },
-  })) as never)) as () => unknown
+  cleanup = (await setup(
+    ctx as never,
+    (async () => ({
+      auth: {
+        provider: "anthropic",
+        loader: async () => ({
+          fetch: async (url: string, init: RequestInit) => {
+            calls.push({ url, init })
+            return respond()
+          },
+        }),
+        methods: [],
+      },
+    })) as never,
+  )) as () => unknown
   baseURL = String(draft.settings?.baseURL)
   secret = draft.headers?.[HEADER] ?? ""
 })
