@@ -129,6 +129,27 @@ describe("v2 proxy authentication", () => {
     assert.equal((await send({}, { finish: false })).status, 403)
   })
 
+  // Appended to the upstream origin, this would name another host.
+  it("refuses a request target that is not a path", async () => {
+    calls.length = 0
+    const status = await new Promise((resolve, reject) => {
+      const { port } = new URL(baseURL)
+      request(
+        {
+          port,
+          host: "127.0.0.1",
+          path: "munity://x",
+          headers: { [HEADER]: secret },
+        },
+        (res) => resolve(res.resume().statusCode),
+      )
+        .on("error", reject)
+        .end()
+    })
+    assert.equal(status, 403)
+    assert.equal(calls.length, 0)
+  })
+
   it("forwards a right secret, and keeps it from upstream", async () => {
     calls.length = 0
     assert.equal((await send({ [HEADER]: secret })).status, 200)
