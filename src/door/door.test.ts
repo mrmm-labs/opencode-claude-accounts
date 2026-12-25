@@ -123,6 +123,7 @@ type Lent = {
 async function setup(
   lent: Record<string, Lent>,
   options: DoorOptions = {},
+  settings: object = {},
 ): Promise<{ job: JobAccess; door: ReturnType<typeof openDoor> }> {
   n++
   const home = mkdtempSync(join(tmpdir(), "door-"))
@@ -155,7 +156,7 @@ async function setup(
   }
   writeFileSync(
     join(home, ".config", "opencode", "claude-auth.jsonc"),
-    JSON.stringify({ door: { accounts: policy } }),
+    JSON.stringify({ door: { accounts: policy, ...settings } }),
   )
   resetConfigCache()
   initLogger({
@@ -888,6 +889,80 @@ describe("the login's end", () => {
     assert.equal(res.status, 403)
     assert.equal(res.headers.get("x-door-login"), "refused")
     assert.equal(seen.length, 0)
+  })
+})
+
+describe("a run of fixed length", () => {
+  const MIN = 60_000
+  const never = () => {
+    throw new Error("a login was renewed")
+  }
+  const start = (minutesLeft: number, o: DoorOptions = {}) =>
+    setup(
+      { a: { expiresAt: Date.now() + minutesLeft * MIN } },
+      { renew: never, ...o },
+      { runMinutes: 60 },
+    )
+
+  it("starts on a login that outlives it by the margin, and serves", async () => {
+    const { job } = await start(76)
+    assert.equal((await ask(job)).status, 200)
+  })
+
+  it("does not start on a login that ends too soon, and names no account", async () => {
+    await assert.rejects(start(74), (err: Error) => {
+      assert.match(err.message, /^door: a lent login ends before this run/)
+      assert.doesNotMatch(err.message, new RegExp(`a${n}|secret|\\d{4}-\\d\\d`))
+      return true
+    })
+    assert.equal(seen.length, 0)
+  })
+
+  it("does not start when a lent login is not found", async () => {
+    await assert.rejects(
+      start(300, { accounts: () => [] }),
+      /door: a lent login was not found/,
+    )
+  })
+
+  it("sends nothing after its time, and says why", async () => {
+    let now = Date.now()
+    const { job } = await start(300, { now: () => now })
+    now += 61 * MIN
+    const res = await ask(job)
+    assert.equal(res.status, 403)
+    assert.match(res.headers.get("x-door-login") ?? "", /time/)
+    assert.equal(res.headers.get("x-door-unsent"), "1")
+    assert.equal(seen.length, 0)
+  })
+
+  it("401: never renews, and goes on only with a login another process stored", async () => {
+    const { job } = await start(300)
+    reply = status(401)
+    const res = await ask(job)
+    assert.equal(res.status, 403)
+    assert.equal(res.headers.get("x-door-login"), "refused")
+    assert.equal(seen.length, 1)
+  })
+
+  it("401: goes on with a login another process stored", async () => {
+    let reads = 0
+    const { job } = await start(300, {
+      accounts: () =>
+        reads++ === 0
+          ? accounts
+          : accounts.map((a) => ({
+              ...a,
+              credentials: {
+                ...a.credentials,
+                accessToken: a.credentials.accessToken.replace("access", "new"),
+              },
+            })),
+    })
+    reply = (res, s, req) =>
+      s.token.endsWith("new") ? good(res, s, req) : status(401)(res, s, req)
+    assert.equal((await ask(job)).status, 200)
+    assert.equal(seen.length, 2)
   })
 })
 

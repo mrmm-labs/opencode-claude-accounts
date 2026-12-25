@@ -179,3 +179,7 @@ export function judge(
   }
   return { use: "no", why: "limit", ...until }
 }
+
+export function parseRunMinutes(_: unknown): number | undefined {
+  return undefined
+}
