@@ -263,15 +263,16 @@ export function openDoor(options: DoorOptions = {}): Door {
   const loginDown = new Map<string, number>()
 
   // A policy that cannot be read stops the start, not the first job.
-  parseDoorPolicy(getConfig().door)
+  const atStart = parseDoorPolicy(getConfig().door)
 
   let known: ClaudeAccount[] = []
   let readAt = Number.NEGATIVE_INFINITY
   /** The accounts lent to jobs. Logins are read again only when one is missing. */
   function lent(): Lent[] {
-    const policy = Object.entries(parseDoorPolicy(getConfig().door)).filter(
-      ([, p]) => p.enabled,
-    )
+    const policy = Object.entries(
+      // A run of fixed length was checked at its start for these accounts only.
+      runEnds === undefined ? parseDoorPolicy(getConfig().door) : atStart,
+    ).filter(([, p]) => p.enabled)
     const find = (): Lent[] =>
       policy.flatMap(([ref, p]) => {
         const a = known.find(
@@ -307,9 +308,7 @@ export function openDoor(options: DoorOptions = {}): Door {
   }
 
   if (runEnds !== undefined) {
-    const enabled = Object.values(parseDoorPolicy(getConfig().door)).filter(
-      (p) => p.enabled,
-    )
+    const enabled = Object.values(atStart).filter((p) => p.enabled)
     const list = lent()
     // Worded without the account or the time: the message goes to a log.
     if (enabled.length === 0 || list.length < enabled.length) {
@@ -492,15 +491,6 @@ export function openDoor(options: DoorOptions = {}): Door {
     // A token is at least one byte of text; what media holds only Claude knows.
     let fits = !isMessage || (bytes <= MAX_FREE_PROMPT && !hasMedia(sent))
 
-    if (runEnds !== undefined && now() >= runEnds) {
-      return refuse(
-        res,
-        403,
-        "permission_error",
-        "the time set for this run is over",
-        { "x-door-login": "past the time set for this run" },
-      )
-    }
     const list = lent()
     await readUse(list)
 
@@ -511,6 +501,16 @@ export function openDoor(options: DoorOptions = {}): Door {
     let again: Pick | undefined
     for (;;) {
       if (abort.signal.aborted) return
+      if (runEnds !== undefined && now() >= runEnds) {
+        if (again?.booking) settleExtra(again.booking, 0)
+        return refuse(
+          res,
+          403,
+          "permission_error",
+          "the time set for this run is over",
+          { "x-door-login": "past the time set for this run" },
+        )
+      }
       const pick = again ?? choose(job, list, model, worst, tried)
       again = undefined
       if (!("account" in pick)) {

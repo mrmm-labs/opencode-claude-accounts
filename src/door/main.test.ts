@@ -50,6 +50,37 @@ describe("the door as a process", () => {
     assert.match(err, /door\.nope: unknown setting/)
   })
 
+  it("does not start on settings beside the socket that do not count whole", async () => {
+    const door = '"door":{"accounts":{},"runMinutes":5}'
+    for (const [files, why] of [
+      [{ "claude-auth.jsonc": `{${door} oops}` }, /cannot be read/],
+      [{ "claude-auth.jsonc": "null" }, /no door section/],
+      [{ "claude-auth.jsonc": '{"runMinutes":5}' }, /no door section/],
+      [
+        { "claude-auth.jsonc": '{"runMinutes":5,"door":{"accounts":{}}}' },
+        /belongs in its door section/,
+      ],
+      [
+        {
+          "claude-auth.jsonc": `{${door}}`,
+          "claude-auth.json": '{"door":{"accounts":{}}}',
+        },
+        /other settings override/,
+      ],
+    ] as Array<[Record<string, string>, RegExp]>) {
+      const dir = folder()
+      for (const [f, text] of Object.entries(files)) {
+        writeFileSync(join(dir, f), text)
+      }
+      const p = start(dir, folder())
+      let err = ""
+      p.stderr.on("data", (c) => (err += String(c)))
+      p.stdout.on("data", () => p.kill())
+      const [code] = await once(p, "close")
+      assert.equal(code, 1, String(why))
+      assert.match(err, why)
+    }
+  })
   it("opens and closes jobs over its socket", async () => {
     const dir = folder()
     const p = start(dir)

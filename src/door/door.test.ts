@@ -10,7 +10,7 @@ import { connect, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Writable } from "node:stream"
-import { after, afterEach, before, describe, it } from "node:test"
+import { beforeEach, after, afterEach, before, describe, it } from "node:test"
 
 import { resetConfigCache } from "../config.ts"
 import type { ClaudeAccount } from "../keychain.ts"
@@ -965,9 +965,12 @@ describe("the login's end", () => {
 
 describe("a run of fixed length", () => {
   const MIN = 60_000
+  let renews = 0
   const never = () => {
-    throw new Error("a login was renewed")
+    renews++
+    return null
   }
+  beforeEach(() => (renews = 0))
   const start = (minutesLeft: number, o: DoorOptions = {}) =>
     setup(
       { a: { expiresAt: Date.now() + minutesLeft * MIN } },
@@ -1007,6 +1010,25 @@ describe("a run of fixed length", () => {
     assert.equal(seen.length, 0)
   })
 
+  it("sends no second call once its time is over", async () => {
+    let now = Date.now()
+    const { job } = await start(300, { now: () => now })
+    reply = (res, s, req) => {
+      now += 61 * MIN
+      if (!s.path.includes("count_tokens")) return good(res, s, req)
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end('{"input_tokens":10}')
+    }
+    const res = await ask(job, {
+      body: {
+        ...BODY,
+        messages: [{ role: "user", content: "x".repeat(200_001) }],
+      },
+    })
+    assert.equal(res.status, 403)
+    assert.match(res.headers.get("x-door-login") ?? "", /time/)
+    assert.equal(seen.length, 1)
+  })
   it("401: never renews, and goes on only with a login another process stored", async () => {
     const { job } = await start(300)
     reply = status(401)
@@ -1014,6 +1036,7 @@ describe("a run of fixed length", () => {
     assert.equal(res.status, 403)
     assert.equal(res.headers.get("x-door-login"), "refused")
     assert.equal(seen.length, 1)
+    assert.equal(renews, 0)
   })
 
   it("401: goes on with a login another process stored", async () => {

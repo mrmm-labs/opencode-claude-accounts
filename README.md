@@ -527,7 +527,9 @@ again for another run.
 
 A `claude-auth.jsonc` in the socket's folder wins over the one in OpenCode's folder. Its
 `door` section replaces the other one whole, so a host can lend accounts without a change
-to the config your sessions read.
+to the config your sessions read. The door does not start when that file cannot be read or
+has no `door` section.
+
 Start it with `node dist/door/main.js <socket>`, with the socket in a folder only you
 can open. It prints `ready`, then takes:
 

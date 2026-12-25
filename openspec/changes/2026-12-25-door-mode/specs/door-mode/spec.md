@@ -84,6 +84,11 @@ With `door.runMinutes` set, the door SHALL NOT renew a login and SHALL serve onl
 - **WHEN** the control socket's folder has a `claude-auth.jsonc`
 - **THEN** its `door` section is used in place of the one in OpenCode's folder
 
+#### Scenario: Settings that do not count whole
+
+- **WHEN** a settings file beside the socket cannot be read, has no `door` section, or is overridden
+- **THEN** the door does not start
+
 ### Requirement: Paid extra
 
 The door SHALL use paid extra only on an account that allows it, only when a window is spent, and only while the day's booked cost plus the call's worst case fits its daily maximum.
