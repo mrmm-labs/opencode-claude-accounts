@@ -491,6 +491,17 @@ export function openDoor(options: DoorOptions = {}): Door {
     // A token is at least one byte of text; what media holds only Claude knows.
     let fits = !isMessage || (bytes <= MAX_FREE_PROMPT && !hasMedia(sent))
 
+    const isOver = () => runEnds !== undefined && now() >= runEnds
+    const refuseOver = () =>
+      refuse(
+        res,
+        403,
+        "permission_error",
+        "the time set for this run is over",
+        { "x-door-login": "past the time set for this run" },
+      )
+    // Before reading the use, which sends a login too.
+    if (isOver()) return refuseOver()
     const list = lent()
     await readUse(list)
 
@@ -501,15 +512,10 @@ export function openDoor(options: DoorOptions = {}): Door {
     let again: Pick | undefined
     for (;;) {
       if (abort.signal.aborted) return
-      if (runEnds !== undefined && now() >= runEnds) {
+      // Time may have passed since the last answer.
+      if (isOver()) {
         if (again?.booking) settleExtra(again.booking, 0)
-        return refuse(
-          res,
-          403,
-          "permission_error",
-          "the time set for this run is over",
-          { "x-door-login": "past the time set for this run" },
-        )
+        return refuseOver()
       }
       const pick = again ?? choose(job, list, model, worst, tried)
       again = undefined

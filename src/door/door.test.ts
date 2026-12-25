@@ -72,12 +72,16 @@ const status =
     res.end(`{"type":"error","error":{"type":"x","message":"code ${code}"}}`)
   }
 
+/** How often the use of an account was asked for. */
+let useAsked = 0
+
 const claude = createServer(async (req, res) => {
   let body = ""
   for await (const c of req) body += String(c)
   const path = new URL(req.url ?? "/", "http://x").pathname
   const token = (req.headers.authorization ?? "").replace("Bearer ", "")
   if (path === "/api/oauth/usage") {
+    useAsked++
     const u = Object.entries(use).find(([k]) => token.startsWith(k))?.[1]
     if (!u) return void res.writeHead(500).end()
     res.writeHead(200, { "content-type": "application/json" })
@@ -130,6 +134,7 @@ async function setup(
   process.env.HOME = home
   mkdirSync(join(home, ".config", "opencode"), { recursive: true })
   seen = []
+  useAsked = 0
   use = {}
   logged = ""
   received = ""
@@ -1008,6 +1013,7 @@ describe("a run of fixed length", () => {
     assert.match(res.headers.get("x-door-login") ?? "", /time/)
     assert.equal(res.headers.get("x-door-unsent"), "1")
     assert.equal(seen.length, 0)
+    assert.equal(useAsked, 0)
   })
 
   it("sends no second call once its time is over", async () => {
