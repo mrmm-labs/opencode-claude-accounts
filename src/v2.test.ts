@@ -96,7 +96,10 @@ describe("v2 adapter", () => {
     const cleanup = await setup(ctx as never, v1 as never)
     try {
       // The provider's baseURL now points at the loopback proxy.
-      const draft: { settings?: Record<string, unknown> } = {}
+      const draft: {
+        settings?: Record<string, unknown>
+        headers?: Record<string, string>
+      } = {}
       providerEdits[0]!({
         update: (_id: string, fn: (p: typeof draft) => void) => fn(draft),
       })
@@ -116,7 +119,11 @@ describe("v2 adapter", () => {
       // A request to the proxy reaches the V1 fetch against the real upstream.
       const res = await fetch(`${baseURL}/messages?beta=true`, {
         method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
+        headers: {
+          ...draft.headers,
+          ...headers,
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ model: "claude-x" }),
       })
       assert.equal(res.status, 200)

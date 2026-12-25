@@ -21,6 +21,7 @@
  * There is one V1 plugin instance per V2 plugin instance, so the balancer,
  * timers and caches behave exactly as they did under V1.
  */
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
@@ -41,6 +42,13 @@ export const PLUGIN_ID = "claude-accounts"
 const PROVIDER_ID = "anthropic"
 const UPSTREAM = "https://api.anthropic.com"
 
+// Every request through the proxy spends the Claude login, so a caller has to
+// show the secret made for this start. It travels in a header, not in baseURL,
+// which ends up in request URLs and error messages. It stops other users and web
+// pages, not a process running as this user that can read this one's memory or
+// ask OpenCode for its provider settings.
+const PROXY_HEADER = "x-claude-accounts-token"
+
 // Hop-by-hop and transport headers the proxy must not forward. fetch() decodes
 // compressed bodies, so a forwarded content-encoding would describe bytes the
 // client never receives.
@@ -50,6 +58,7 @@ const DROP_REQUEST = new Set([
   "content-length",
   "accept-encoding",
   "transfer-encoding",
+  PROXY_HEADER,
 ])
 const DROP_RESPONSE = new Set([
   "content-encoding",
@@ -68,10 +77,30 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 }
 
 /** Serve the V1 fetch on loopback so the native anthropic provider goes through it. */
-async function startProxy(
-  claudeFetch: ClaudeFetch,
-): Promise<{ server: Server; baseURL: string }> {
+async function startProxy(claudeFetch: ClaudeFetch): Promise<{
+  server: Server
+  baseURL: string
+  headers: Record<string, string>
+}> {
+  const secret = randomBytes(32).toString("base64url")
+  // Digests have one length, which timingSafeEqual needs.
+  const digest = (value: string) => createHash("sha256").update(value).digest()
+  const expected = digest(secret)
+  let host = ""
   const server = createServer(async (req, res) => {
+    if (
+      // req.url is appended to UPSTREAM: anything but a path could change the host.
+      !req.url?.startsWith("/") ||
+      req.headers.host !== host ||
+      req.headers.origin !== undefined ||
+      !timingSafeEqual(
+        digest(String(req.headers[PROXY_HEADER] ?? "")),
+        expected,
+      )
+    ) {
+      res.writeHead(403, { connection: "close" }).end()
+      return
+    }
     const abort = new AbortController()
     res.on("close", () => {
       if (!res.writableFinished) abort.abort()
@@ -129,7 +158,12 @@ async function startProxy(
   })
   server.unref()
   const { port } = server.address() as AddressInfo
-  return { server, baseURL: `http://127.0.0.1:${port}/v1` }
+  host = `127.0.0.1:${port}`
+  return {
+    server,
+    baseURL: `http://${host}/v1`,
+    headers: { [PROXY_HEADER]: secret },
+  }
 }
 
 /** The V1 switcher's select prompt, as a V2 form field. */
@@ -194,12 +228,13 @@ export async function setup(ctx: Context, v1: V1Plugin) {
     : undefined
   const claudeFetch = (loaded as { fetch?: ClaudeFetch } | undefined)?.fetch
   if (claudeFetch) {
-    const { server, baseURL } = await startProxy(claudeFetch)
+    const { server, baseURL, headers } = await startProxy(claudeFetch)
     cleanupProxy = () => server.close()
     log("v2_proxy_listening", { baseURL })
     await ctx.provider.transform((editor) => {
       editor.update(PROVIDER_ID, (provider) => {
         provider.settings = { ...provider.settings, baseURL }
+        provider.headers = { ...provider.headers, ...headers }
       })
     })
   } else {
