@@ -89,6 +89,8 @@ async function startProxy(claudeFetch: ClaudeFetch): Promise<{
   let host = ""
   const server = createServer(async (req, res) => {
     if (
+      // req.url is appended to UPSTREAM: anything but a path could change the host.
+      !req.url?.startsWith("/") ||
       req.headers.host !== host ||
       req.headers.origin !== undefined ||
       !timingSafeEqual(
