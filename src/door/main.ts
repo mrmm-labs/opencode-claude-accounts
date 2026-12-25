@@ -14,7 +14,7 @@ import { createServer, type Server } from "node:http"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { getConfig } from "../config.ts"
+import { primeConfig } from "../config.ts"
 import { initLogger } from "../logger.ts"
 import { openDoor, type Door, type JobRequest } from "./door.ts"
 
@@ -85,7 +85,7 @@ async function main(sock: string, upstream?: string): Promise<void> {
     throw new Error("door: the socket's folder must be open to its owner only")
   }
   // Settings beside the socket win over those in OpenCode's folder.
-  initLogger({ config: getConfig(dirname(sock)) })
+  initLogger({ config: primeConfig(dirname(sock)) })
   const door = openDoor({
     fetchImpl: patientFetch(),
     ...(upstream ? { upstream: upstreamOf(upstream) } : {}),
