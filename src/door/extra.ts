@@ -131,7 +131,7 @@ export function worstUsd(
   )
 }
 
-function hasMedia(v: unknown): boolean {
+export function hasMedia(v: unknown): boolean {
   if (Array.isArray(v)) return v.some(hasMedia)
   if (!v || typeof v !== "object") return false
   const o = v as Record<string, unknown>

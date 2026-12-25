@@ -667,7 +667,11 @@ export function renewAccount(
     const renewed = refresh(refreshToken)
     if (!renewed || renewed.expiresAt <= Date.now() + 60_000) return null
     target.credentials = renewed
-    if (!writeBackCredentials(target.source, renewed, target.configDir)) {
+    // The stored refresh token is used up, so one failed write is not the end.
+    const stored = [1, 2, 3].some(() =>
+      writeBackCredentials(target.source, renewed, target.configDir),
+    )
+    if (!stored) {
       // This process goes on from memory; others still see the used-up login.
       log("renew_store_failed", { source: target.source })
     }

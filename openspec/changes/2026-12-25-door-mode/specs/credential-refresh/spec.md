@@ -13,3 +13,13 @@ Renewing an account's login SHALL hold the account's lock from reading the store
 
 - **WHEN** the lock is still held after the wait
 - **THEN** no renewal is made without it
+
+#### Scenario: Calls of one process are refused together
+
+- **WHEN** several calls sent with the same login are refused with 401
+- **THEN** the login is renewed at most once, and the others use the renewed one
+
+#### Scenario: The renewed login cannot be stored
+
+- **WHEN** storing a renewed login fails
+- **THEN** it is tried again, up to three times, and no copy of the login is left behind

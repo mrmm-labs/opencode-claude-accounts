@@ -63,7 +63,7 @@ Paid extra is considered only where the account allows it and only once a window
 
 | Upstream        | Door                                                                           |
 | --------------- | ------------------------------------------------------------------------------ |
-| 401             | renew once and retry; then set the account aside                               |
+| 401             | renew once, for all calls it refused, and retry; then set the account aside    |
 | 403             | set the account aside, try the next                                            |
 | 429             | retry in place while short; then set aside, try the next                       |
 | 529, 5xx        | retry 529 in place; then hand the answer on (every account shares the service) |

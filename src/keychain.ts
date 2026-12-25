@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs"
 import { homedir } from "node:os"
@@ -532,6 +533,7 @@ export function storesPrivately(source: string): boolean {
     !!raw && keychainStoreLine(source, source, raw + " ".repeat(200)) !== null
   )
 }
+
 export function writeBackCredentials(
   source: string,
   creds: ClaudeCredentials,
@@ -544,6 +546,7 @@ export function writeBackCredentials(
   }
 
   if (source === "file") {
+    let tmp: string | undefined
     try {
       const dir =
         configDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")
@@ -553,7 +556,7 @@ export function writeBackCredentials(
       if (!updated) return false
       // Whole or not at all: another process may read it at any moment.
       const target = realpathSync(credPath)
-      const tmp = `${target}.${process.pid}.tmp`
+      tmp = `${target}.${process.pid}.tmp`
       writeFileSync(tmp, updated, { encoding: "utf-8", mode: 0o600 })
       if (process.platform !== "win32") {
         chmodSync(tmp, 0o600)
@@ -562,6 +565,8 @@ export function writeBackCredentials(
       log("writeback_success", { source, configDir: dir })
       return true
     } catch {
+      // It holds a working login.
+      if (tmp) rmSync(tmp, { force: true })
       log("writeback_failed", { source, configDir: configDir ?? null })
       return false
     }

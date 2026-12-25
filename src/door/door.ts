@@ -44,14 +44,11 @@ import {
 import { log } from "../logger.ts"
 import { costUsd } from "../otel.ts"
 import { prepareBody } from "../request-body.ts"
-import {
-  buildRequestHeaders,
-  buildRequestUrl,
-  fetchWithRetry,
-} from "../request.ts"
+import { buildRequestHeaders, fetchWithRetry } from "../request.ts"
 import { transformResponseStream } from "../transforms.ts"
 import {
   bookExtra,
+  hasMedia,
   nextDayS,
   settleExtra,
   worstUsd,
@@ -105,6 +102,7 @@ type Job = {
   models: string[]
   passHash: Buffer
   expiresAt: number
+  expiry?: ReturnType<typeof setTimeout>
   server: Server
   host: string
   calls: Set<AbortController>
@@ -114,7 +112,9 @@ type Job = {
 
 type Lent = ClaudeAccount & { id: string; policy: AccountPolicy }
 
-const PATHS = new Set(["/v1/messages", "/v1/messages/count_tokens"])
+const MESSAGES = "/v1/messages"
+const COUNT_TOKENS = "/v1/messages/count_tokens"
+const PATHS = [MESSAGES, COUNT_TOKENS]
 const TTL_S = 2 * 60 * 60
 const MAX_TTL_S = 24 * 60 * 60
 /** A login refused by Claude is not tried again before this. */
@@ -125,10 +125,34 @@ const PROBE_AGE_S = 10 * 60
 const RENEW_BEFORE_MS = 60_000
 /** Paid for apart from the allowance on some accounts. */
 const PAID_BETA = "context-1m-2025-08-07"
-
-/** They belong to one hop, to the pass, or are set by the door. */
-const DROP_REQUEST =
-  /^(host|connection|keep-alive|te|trailer|upgrade|transfer-encoding|content-length|accept-encoding|content-encoding|expect|x-api-key|authorization|cookie|origin|referer|forwarded|via|proxy-.*|x-forwarded-.*|x-door-.*)$/
+/** The request fields a job may send. Every other one may cost apart from the allowance. */
+const FIELDS = new Set([
+  "model",
+  "messages",
+  "system",
+  "max_tokens",
+  "stream",
+  "tools",
+  "tool_choice",
+  "thinking",
+  "temperature",
+  "top_p",
+  "top_k",
+  "stop_sequences",
+  "metadata",
+  "output_config",
+])
+/** The betas a job may ask for; others are left out. */
+const BETAS = new Set([
+  "claude-code-20250219",
+  "oauth-2025-04-20",
+  "interleaved-thinking-2025-05-14",
+  "fine-grained-tool-streaming-2025-05-14",
+  "effort-2025-11-24",
+  PAID_BETA,
+])
+/** Longer prompts need paid extra on some accounts and models. */
+const MAX_FREE_PROMPT = 200_000
 /** Everything else, such as the organisation or its limits, is not the job's. */
 const KEEP_RESPONSE = ["content-type", "request-id", "retry-after"]
 
@@ -139,6 +163,37 @@ const allows = (models: string[], model: string): boolean =>
     m.endsWith("*") ? model.startsWith(m.slice(0, -1)) : m === model,
   )
 
+/** Why a job may not send this body, or undefined when it may. */
+function refusedPart(
+  body: Record<string, unknown>,
+  models: string[],
+): string | undefined {
+  const field = Object.keys(body).find((k) => !FIELDS.has(k))
+  if (field !== undefined) return "a request field that is not taken"
+  const output = body.output_config
+  if (
+    output !== undefined &&
+    (!output ||
+      typeof output !== "object" ||
+      Object.keys(output).some((k) => k !== "effort"))
+  ) {
+    return "an output_config that is not taken"
+  }
+  if (body.tools === undefined) return undefined
+  if (!Array.isArray(body.tools)) return "tools that are not a list"
+  for (const t of body.tools as unknown[]) {
+    if (!t || typeof t !== "object") return "a tool that is not an object"
+    // Claude's own tools can call other models or are paid for apart.
+    if ("type" in t && t.type !== "custom") return "a tool that is not its own"
+    if (
+      "model" in t &&
+      !(typeof t.model === "string" && allows(models, t.model))
+    ) {
+      return "a tool with a model it may not use"
+    }
+  }
+  return undefined
+}
 function refuse(
   res: ServerResponse,
   status: number,
@@ -234,14 +289,24 @@ export function openDoor(options: DoorOptions = {}): Door {
     return find()
   }
 
-  /** The account's access token, renewed when it is about to end. */
-  function login(a: Lent, refused = false): string | null {
-    if (!refused && a.credentials.expiresAt > now() + RENEW_BEFORE_MS) {
+  /**
+   * The account's access token, renewed when it is about to end or when it is
+   * the one Claude `refused`. Another call may have renewed that one already.
+   */
+  function login(a: Lent, refused?: string): string | null {
+    const held = a.credentials.accessToken
+    if (held === refused) {
+      // Another call has just tried to renew it.
+      if (isDown(a)) return null
+    } else if (a.credentials.expiresAt > now() + RENEW_BEFORE_MS) {
       return a.credentials.accessToken
     }
     let got: ClaudeCredentials | "busy" | null = null
     try {
-      got = renew(a, refused ? Number.POSITIVE_INFINITY : RENEW_BEFORE_MS)
+      got = renew(
+        a,
+        held === refused ? Number.POSITIVE_INFINITY : RENEW_BEFORE_MS,
+      )
     } catch {
       // An unreadable source is a login that does not work now.
     }
@@ -344,6 +409,7 @@ export function openDoor(options: DoorOptions = {}): Door {
 
   async function serve(
     job: Job,
+    path: string,
     req: IncomingMessage,
     res: ServerResponse,
     abort: AbortController,
@@ -367,21 +433,28 @@ export function openDoor(options: DoorOptions = {}): Door {
         "this job may not use that model",
       )
     }
-    const url = new URL(req.url ?? "/", upstream)
-    const isMessage = url.pathname === "/v1/messages"
+    const part = refusedPart(parsed, job.models)
+    if (part !== undefined) {
+      return refuse(
+        res,
+        403,
+        "permission_error",
+        `this job may not send ${part}`,
+      )
+    }
+    const isMessage = path === MESSAGES
     const prepared = prepareBody(raw, parsed, {
       volatileSystemPrefixes: getConfig().volatileSystemPrefixes,
     })
     // What was checked is what is sent: a repeated key would differ in `raw`.
     const body =
       prepared.body === raw ? JSON.stringify(parsed) : String(prepared.body)
+    const sent = JSON.parse(body) as Record<string, unknown>
+    const bytes = Buffer.byteLength(body)
     // Priced as sent, with what preparing it added. A token count is free.
-    const worst = isMessage
-      ? worstUsd(
-          JSON.parse(body) as Record<string, unknown>,
-          Buffer.byteLength(body),
-        )
-      : 0
+    const worst = isMessage ? worstUsd(sent, bytes) : 0
+    // A token is at least one byte of text; what media holds only Claude knows.
+    let fits = !isMessage || (bytes <= MAX_FREE_PROMPT && !hasMedia(sent))
 
     const list = lent()
     await readUse(list)
@@ -419,28 +492,27 @@ export function openDoor(options: DoorOptions = {}): Door {
         )
       }
       const { account, booking } = pick
+      // Counting is free, and comes before a call that no booking covers.
+      const counting = !fits && !booking
       const token = login(account)
       if (!token) {
         if (booking) settleExtra(booking, 0)
         continue
       }
 
-      const headers = new Headers()
-      for (const [k, v] of Object.entries(req.headers)) {
-        if (v !== undefined && !DROP_REQUEST.test(k)) {
-          headers.set(k, Array.isArray(v) ? v.join(", ") : v)
-        }
+      // Nothing of the job's own headers goes out but the betas it may use.
+      const betas = String(req.headers["anthropic-beta"] ?? "")
+        .split(",")
+        .map((b) => b.trim())
+        .filter(
+          (b) =>
+            BETAS.has(b) && !excluded.has(b) && (b !== PAID_BETA || booking),
+        )
+      const headers = {
+        accept: "application/json",
+        "content-type": "application/json",
+        "anthropic-beta": betas.join(","),
       }
-      const drop = (b: string): boolean =>
-        excluded.has(b) || (b === PAID_BETA && !booking)
-      headers.set(
-        "anthropic-beta",
-        (headers.get("anthropic-beta") ?? "")
-          .split(",")
-          .map((b) => b.trim())
-          .filter((b) => b && !drop(b))
-          .join(","),
-      )
       const startedAt = now()
       let idle: ReturnType<typeof setTimeout> | undefined
       const heard = (): void => {
@@ -449,12 +521,17 @@ export function openDoor(options: DoorOptions = {}): Door {
       }
       heard()
       try {
-        const target = buildRequestUrl(url)
+        const target = new URL(counting ? COUNT_TOKENS : path, upstream)
+        target.searchParams.set("beta", "true")
+        // The login goes to Claude and nowhere else, whatever the job wrote.
+        if (target.origin !== new URL(upstream).origin) {
+          throw new Error("door: a call to another host")
+        }
         const response = await fetchWithRetry(
           target,
           {
             method: "POST",
-            body,
+            body: counting ? countBody(sent) : body,
             signal: abort.signal,
             // A redirect would carry the login somewhere else.
             redirect: "error",
@@ -476,7 +553,10 @@ export function openDoor(options: DoorOptions = {}): Door {
         if (!response.ok) {
           // Claude refused the call, so it cost nothing.
           if (booking) settleExtra(booking, 0)
-          const text = (await response.text()).slice(0, 64 << 10)
+          const text = scrub(await response.text(), account, token).slice(
+            0,
+            64 << 10,
+          )
           log("door_refused", {
             job: job.name,
             account: account.id,
@@ -486,8 +566,8 @@ export function openDoor(options: DoorOptions = {}): Door {
           if (response.status === 401) {
             if (!renewed.has(account.source)) {
               renewed.add(account.source)
-              if (login(account, true)) continue
-            } else {
+              if (login(account, token)) continue
+            } else if (account.credentials.accessToken === token) {
               loginDown.set(account.source, now() + LOGIN_DOWN_MS)
             }
             continue
@@ -519,14 +599,31 @@ export function openDoor(options: DoorOptions = {}): Door {
             )
             continue
           }
-          res.writeHead(response.status, kept(response, account))
-          res.end(scrub(text, account))
+          res.writeHead(response.status, kept(response, account, token))
+          res.end(text)
           return
         }
 
         clearEjection(account.source)
         job.source = account.source
+        if (counting) {
+          const count = (await response.json()) as { input_tokens?: unknown }
+          const tokens = count.input_tokens
+          if (!(typeof tokens === "number" && tokens <= MAX_FREE_PROMPT)) {
+            // Worded as Claude words it, so that the agent shortens its history.
+            return refuse(
+              res,
+              400,
+              "invalid_request_error",
+              `prompt is too long: more than ${MAX_FREE_PROMPT} tokens may need paid extra`,
+            )
+          }
+          fits = true
+          again = pick
+          continue
+        }
         await answer(job, account, model, response, res, {
+          token,
           isMessage,
           booking,
           startedAt,
@@ -548,6 +645,7 @@ export function openDoor(options: DoorOptions = {}): Door {
     response: Response,
     res: ServerResponse,
     o: {
+      token: string
       isMessage: boolean
       booking?: Booking
       startedAt: number
@@ -579,7 +677,7 @@ export function openDoor(options: DoorOptions = {}): Door {
           }),
         )
       }
-      res.writeHead(response.status, kept(response, account))
+      res.writeHead(response.status, kept(response, account, o.token))
       res.flushHeaders()
       const source = out.body
       if (!source) {
@@ -651,8 +749,11 @@ export function openDoor(options: DoorOptions = {}): Door {
     ) {
       return refuse(res, 401, "authentication_error", "the pass is not valid")
     }
-    const path = new URL(req.url ?? "/", "http://door").pathname
-    if (req.method !== "POST" || !PATHS.has(path)) {
+    // Compared as written: a parser would find a path in another host's address.
+    const path = PATHS.find(
+      (p) => req.url === p || req.url === `${p}?beta=true`,
+    )
+    if (req.method !== "POST" || path === undefined) {
       return refuse(res, 404, "not_found_error", "only model calls are served")
     }
     if (job.calls.size >= maxCallsPerJob) {
@@ -666,7 +767,7 @@ export function openDoor(options: DoorOptions = {}): Door {
       if (!res.writableFinished) abort.abort()
     })
     try {
-      await serve(job, req, res, abort)
+      await serve(job, path, req, res, abort)
     } catch {
       // The error may quote the request, so neither the job nor the log gets it.
       log("door_call_failed", { job: job.name, aborted: abort.signal.aborted })
@@ -687,12 +788,26 @@ export function openDoor(options: DoorOptions = {}): Door {
     const job = jobs.get(name)
     if (!job) return
     jobs.delete(name)
+    clearTimeout(job.expiry)
     for (const c of job.calls) c.abort()
     await new Promise<void>((done) => {
       job.server.close(() => done())
       job.server.closeAllConnections()
     })
     log("door_job_closed", { job: name })
+  }
+
+  /** End the job when its pass does, with the calls under way. */
+  function closeAtExpiry(job: Job): void {
+    clearTimeout(job.expiry)
+    job.expiry = setTimeout(
+      () => {
+        if (now() >= job.expiresAt) void close(job.name)
+        else closeAtExpiry(job)
+      },
+      Math.max(1, job.expiresAt - now()),
+    )
+    job.expiry.unref()
   }
 
   return {
@@ -709,11 +824,6 @@ export function openDoor(options: DoorOptions = {}): Door {
       }
       if (!(ttlSeconds > 0 && ttlSeconds <= MAX_TTL_S)) {
         throw new Error("door: a pass lasts at most a day")
-      }
-      for (const j of jobs.values()) {
-        if (j.name !== name && now() >= j.expiresAt && j.calls.size === 0) {
-          await close(j.name)
-        }
       }
       const pass = `door-${randomBytes(32).toString("base64url")}`
       const expiresAt = now() + ttlSeconds * 1000
@@ -745,6 +855,7 @@ export function openDoor(options: DoorOptions = {}): Door {
         opened.host = `127.0.0.1:${(server.address() as AddressInfo).port}`
         log("door_job_opened", { job: name })
       }
+      closeAtExpiry(job)
       return { baseURL: `http://${job.host}/v1`, pass, expiresAt }
     },
     close,
@@ -754,16 +865,32 @@ export function openDoor(options: DoorOptions = {}): Door {
   }
 }
 
-const scrub = (text: string, a: ClaudeAccount): string =>
-  [a.credentials.accessToken, a.credentials.refreshToken]
+/** What Claude counts of a request. */
+const countBody = (b: Record<string, unknown>): string =>
+  JSON.stringify({
+    model: b.model,
+    system: b.system,
+    messages: b.messages,
+    tools: b.tools,
+    tool_choice: b.tool_choice,
+    thinking: b.thinking,
+  })
+
+/** `token` is the one sent: another call may have renewed the account's since. */
+const scrub = (text: string, a: ClaudeAccount, token: string): string =>
+  [token, a.credentials.accessToken, a.credentials.refreshToken]
     .filter(Boolean)
     .reduce((t, secret) => t.replaceAll(secret, "[removed]"), text)
 
-function kept(response: Response, a: ClaudeAccount): Record<string, string> {
+function kept(
+  response: Response,
+  a: ClaudeAccount,
+  token: string,
+): Record<string, string> {
   const out: Record<string, string> = {}
   for (const k of KEEP_RESPONSE) {
     const v = response.headers.get(k)
-    if (v !== null) out[k] = scrub(v, a)
+    if (v !== null) out[k] = scrub(v, a, token)
   }
   return out
 }

@@ -6,7 +6,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http"
-import type { AddressInfo } from "node:net"
+import { connect, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Writable } from "node:stream"
@@ -254,7 +254,7 @@ describe("serving", () => {
     const { job } = await setup({ a: {} })
     const res = await ask(job, {
       headers: {
-        "anthropic-beta": "extra-beta",
+        "anthropic-beta": "effort-2025-11-24",
         "x-forwarded-for": "10.0.0.1",
         cookie: "c=1",
       },
@@ -263,7 +263,7 @@ describe("serving", () => {
     const [s] = seen
     assert.equal(s?.token, `secret-a${n}-access`)
     assert.match(String(s?.headers["anthropic-beta"]), /oauth-2025-04-20/)
-    assert.match(String(s?.headers["anthropic-beta"]), /extra-beta/)
+    assert.match(String(s?.headers["anthropic-beta"]), /effort-2025-11-24/)
     for (const h of ["x-api-key", "x-forwarded-for", "cookie"]) {
       assert.equal(s?.headers[h], undefined, h)
     }
@@ -323,6 +323,34 @@ describe("the pass", () => {
     now += 60_000
     assert.equal((await ask(job)).status, 401)
     assert.equal(seen.length, 1)
+  })
+
+  it("ends the job and its calls under way when it expires", async () => {
+    const { door } = await setup({ a: {} })
+    const job = await door.open({ job: "s", models: [MODEL], ttlSeconds: 0.3 })
+    let gone = false
+    reply = (res) => {
+      res.on("close", () => (gone = true))
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write(START)
+    }
+    await assert.rejects(ask(job))
+    await until(() => gone)
+    await assert.rejects(ask(job), "the address is still open")
+  })
+
+  it("keeps a call under way when the pass is renewed in time", async () => {
+    const { door } = await setup({ a: {} })
+    const job = await door.open({ job: "s", models: [MODEL], ttlSeconds: 0.3 })
+    reply = (res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write(START)
+      setTimeout(() => res.end(END), 500)
+    }
+    const call = ask(job)
+    await until(() => seen.length === 1)
+    await door.open({ job: "s", models: [MODEL], ttlSeconds: 60 })
+    assert.match((await call).text, /message_stop/)
   })
 
   it("is replaced when the job is opened again", async () => {
@@ -428,6 +456,236 @@ describe("what a job may ask", () => {
     const raw = JSON.stringify(BODY).replace("{", '{"model":"claude-other",')
     assert.equal((await ask(job, { body: raw })).status, 200)
     assert.ok(!seen[0]?.body.includes("claude-other"))
+  })
+})
+
+describe("what a job tries to slip past the door", () => {
+  /** One request as written, since a client library would tidy the target. */
+  const raw = (job: JobAccess, target: string) =>
+    new Promise<string>((done, fail) => {
+      const { host, hostname, port } = new URL(job.baseURL)
+      const body = JSON.stringify(BODY)
+      const s = connect(Number(port), hostname, () =>
+        s.write(
+          `POST ${target} HTTP/1.1\r\nhost: ${host}\r\nx-api-key: ${job.pass}\r\nconnection: close\r\ncontent-length: ${body.length}\r\n\r\n${body}`,
+        ),
+      )
+      let text = ""
+      s.on("data", (c) => (text += String(c)))
+      s.on("error", fail)
+      s.on("close", () => {
+        received += text
+        done(text)
+      })
+    })
+
+  it("cannot choose the host that gets the login", async () => {
+    const hosts: string[] = []
+    const { job } = await setup(
+      { a: {} },
+      {
+        fetchImpl: ((url: string | URL, init?: RequestInit) => {
+          hosts.push(new URL(url).origin)
+          return new URL(url).origin === upstream
+            ? fetch(url, init)
+            : Promise.resolve(new Response("{}"))
+        }) as typeof fetch,
+      },
+    )
+    for (const target of [
+      "//evil.example/v1/messages",
+      "http://evil.example/v1/messages",
+      "/\\evil.example/v1/messages",
+      "/v1/../v1/messages",
+      "/v1/messages?x=1",
+    ]) {
+      assert.match(await raw(job, target), /^HTTP\/1\.1 404 /, target)
+    }
+    assert.equal(seen.length, 0)
+    assert.deepEqual(hosts, [])
+    assert.match(await raw(job, "/v1/messages?beta=true"), /^HTTP\/1\.1 200 /)
+    assert.ok(hosts.every((h) => h === upstream))
+  })
+
+  it("cannot ask for what is paid apart, on an account with allowance left", async () => {
+    const { job } = await setup({ a: { extra: true } })
+    for (const extra of [
+      { speed: "fast" },
+      { service_tier: "priority" },
+      { container: "c" },
+      { mcp_servers: [] },
+      { betas: ["fast-mode-2026-02-01"] },
+      { fallbacks: [{ model: "claude-other" }] },
+      { output_config: { task: 1 } },
+    ]) {
+      const res = await ask(job, { body: { ...BODY, ...extra } })
+      assert.equal(res.status, 403, JSON.stringify(extra))
+      assert.equal(res.headers.get("x-door-unsent"), "1")
+    }
+    assert.equal(seen.length, 0)
+  })
+
+  it("cannot reach another model through a tool", async () => {
+    const { job } = await setup({ a: {} })
+    for (const tools of [
+      [{ type: "advisor_20260301", name: "advisor", model: "claude-other" }],
+      [{ type: "web_search_20250305", name: "web_search" }],
+      [{ type: null, name: "x" }],
+      [{ name: "x", input_schema: {}, model: "claude-other" }],
+      [null],
+      { type: "advisor_20260301" },
+    ]) {
+      const res = await ask(job, { body: { ...BODY, tools } })
+      assert.equal(res.status, 403, JSON.stringify(tools))
+    }
+    assert.equal(seen.length, 0)
+    const own = {
+      name: "task",
+      input_schema: {
+        type: "object",
+        properties: { model: { type: "string" } },
+      },
+    }
+    const res = await ask(job, {
+      body: { ...BODY, tools: [own, { ...own, name: "b", type: "custom" }] },
+    })
+    assert.equal(res.status, 200)
+  })
+
+  it("sends only known headers and betas on", async () => {
+    const { job } = await setup({ a: { extra: true } })
+    await ask(job, {
+      headers: {
+        "anthropic-beta":
+          "fast-mode-2026-02-01, context-1m-2025-08-07,fine-grained-tool-streaming-2025-05-14",
+        "anthropic-organization-id": "o",
+        "x-stainless-lang": "job",
+        "x-organization-uuid": "o",
+        "x-other": "o",
+      },
+    })
+    const h = seen[0]!.headers
+    assert.match(String(h["anthropic-beta"]), /fine-grained-tool-streaming/)
+    assert.doesNotMatch(String(h["anthropic-beta"]), /fast-mode|context-1m/)
+    assert.equal(h["x-stainless-lang"], "js")
+    for (const k of [
+      "anthropic-organization-id",
+      "x-organization-uuid",
+      "x-other",
+    ]) {
+      assert.equal(h[k], undefined, k)
+    }
+  })
+
+  const long = {
+    ...BODY,
+    messages: [{ role: "user", content: "x".repeat(200_001) }],
+  }
+  const counted =
+    (tokens: unknown): Answer =>
+    (res, s, req) => {
+      if (!s.path.startsWith("/v1/messages/count_tokens")) {
+        return good(res, s, req)
+      }
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ input_tokens: tokens }))
+    }
+
+  it("cannot send a prompt that may need paid extra", async () => {
+    const pdf = {
+      ...BODY,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "document",
+              source: { type: "url", url: "https://example.com/a.pdf" },
+            },
+          ],
+        },
+      ],
+    }
+    for (const [body, tokens] of [
+      [long, 200_001],
+      [long, undefined],
+      [pdf, 900_000],
+    ] as const) {
+      const { job } = await setup({ a: { extra: true } })
+      reply = counted(tokens)
+      const res = await ask(job, { body })
+      assert.equal(res.status, 400)
+      assert.match(res.text, /prompt is too long/)
+      assert.equal(res.headers.get("x-door-unsent"), "1")
+      assert.equal(seen.length, 1)
+      assert.match(seen[0]!.path, /count_tokens/)
+    }
+  })
+
+  it("sends a large body whose tokens fit", async () => {
+    const { job } = await setup({ a: {} })
+    reply = counted(60_000)
+    assert.equal((await ask(job, { body: long })).status, 200)
+    assert.equal(seen.length, 2)
+    assert.deepEqual(Object.keys(JSON.parse(seen[0]!.body)).sort(), [
+      "messages",
+      "model",
+      "system",
+    ])
+  })
+})
+
+describe("calls that overlap", () => {
+  it("renew a refused login once between them", async () => {
+    let renewals = 0
+    const { job } = await setup(
+      { a: {} },
+      {
+        renew: (a) => {
+          renewals++
+          return {
+            ...a.credentials,
+            accessToken: `secret-a${n}-new${renewals}`,
+          }
+        },
+      },
+    )
+    const held: Array<() => void> = []
+    reply = (res, s, req) => {
+      if (s.token.includes("-new")) return good(res, s, req)
+      held.push(() => void status(401)(res, s, req))
+    }
+    const calls = [ask(job), ask(job)]
+    await until(() => held.length === 2)
+    held[0]!()
+    assert.equal((await calls[0]!).status, 200)
+    held[1]!()
+    assert.equal((await calls[1]!).status, 200)
+    assert.equal(renewals, 1)
+    assert.deepEqual(
+      seen.slice(2).map((s) => s.token),
+      [`secret-a${n}-new1`, `secret-a${n}-new1`],
+    )
+  })
+
+  it("try a renewal that fails once between them", async () => {
+    let renewals = 0
+    const { job } = await setup(
+      { a: {} },
+      {
+        renew: () => {
+          renewals++
+          return null
+        },
+      },
+    )
+    const held: Array<() => void> = []
+    reply = (res, s, req) => void held.push(() => void status(401)(res, s, req))
+    const calls = [ask(job), ask(job)]
+    await until(() => held.length === 2)
+    for (const h of held) h()
+    for (const c of calls) assert.equal((await c).status, 403)
+    assert.equal(renewals, 1)
   })
 })
 
@@ -579,6 +837,17 @@ describe("errors of Claude", () => {
     const res = await ask(job)
     assert.equal(res.status, 400)
     assert.match(res.text, /\[removed\] and \[removed\]/)
+  })
+
+  it("takes out a login that lies across the cut of a long error", async () => {
+    const { job } = await setup({ a: {} })
+    reply = (res, s) => {
+      res.writeHead(400, { "content-type": "text/plain" })
+      res.end("x".repeat((64 << 10) - 10) + s.token)
+    }
+    const res = await ask(job)
+    assert.equal(res.status, 400)
+    assert.doesNotMatch(res.text, /secret/)
   })
 
   it("a connection that breaks is a 502 without details", async () => {

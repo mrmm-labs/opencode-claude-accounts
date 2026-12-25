@@ -19,6 +19,26 @@ The door SHALL open, per job, an address on 127.0.0.1 and a random pass that wor
 - **WHEN** a call names another endpoint, a model that is not listed, a foreign Host or an Origin, or its body or the number of calls at once passes the limit
 - **THEN** it is refused and nothing is sent to Claude
 
+#### Scenario: Another host in the request target
+
+- **WHEN** a call's target is anything but one of the two model paths as written, with no query or `?beta=true`
+- **THEN** it is refused, and the login is sent to no host but Claude's
+
+#### Scenario: What is paid for apart
+
+- **WHEN** a call carries a field that is not on the door's list, a tool that is not the job's own, or a tool with a model that is not listed
+- **THEN** it is refused on every account, and nothing is sent to Claude
+
+#### Scenario: Headers of the job
+
+- **WHEN** a call carries other headers or betas than those on the door's list
+- **THEN** they are left out of the call to Claude
+
+#### Scenario: The pass expires during a call
+
+- **WHEN** a job's pass expires while a call is under way
+- **THEN** the call is aborted and the job's address closes
+
 ### Requirement: Account policy
 
 The door SHALL use an account only when the `door` configuration enables it and both its 5h and weekly use are known, recent and under their limits, which default to 85%.
@@ -48,6 +68,11 @@ The door SHALL use paid extra only on an account that allows it, only when a win
 
 - **WHEN** the configuration allows paid extra without a daily maximum
 - **THEN** the door does not start and names the setting
+
+#### Scenario: A prompt that may need paid extra
+
+- **WHEN** a call that no booking covers may hold more than 200,000 tokens
+- **THEN** its tokens are counted first, and it is refused when they are more or unknown
 
 #### Scenario: Aborted paid call
 

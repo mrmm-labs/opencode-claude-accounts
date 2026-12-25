@@ -148,7 +148,8 @@ It shares the credentials, quota, request and price modules with the plugin.
 | `main.ts`   | the runnable process and its control socket                         |
 
 It never writes the operator's selection or `auth.json`. It does write what is true of
-the account for everyone: quota readings, ejections, usage lines and renewed logins. The
+the account for everyone: quota readings, usage lines and renewed logins. Ejections stay
+in the memory of each process. The
 plugin and the door may both renew a login, so `renewAccount` holds the per-account lock
 over read, renew and store.
 
