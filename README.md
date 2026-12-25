@@ -520,6 +520,16 @@ These limits apply to jobs only; they do not change how your own sessions choose
 account. An account whose use is unknown or out of date is not lent. An unknown
 setting, or paid extra without a daily maximum, stops the door from starting.
 
+For a run that must not renew a login, set `"runMinutes"` (at most 1440) beside
+`"accounts"`. The door then starts only when every lent login stays valid for that long
+plus 15 minutes, never renews one, and refuses calls once the time is over. Start the door
+again for another run.
+
+A `claude-auth.jsonc` in the socket's folder wins over the one in OpenCode's folder. Its
+`door` section replaces the other one whole, so a host can lend accounts without a change
+to the config your sessions read. The door does not start when that file cannot be read or
+has no `door` section.
+
 Start it with `node dist/door/main.js <socket>`, with the socket in a folder only you
 can open. It prints `ready`, then takes:
 

@@ -2,7 +2,12 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import type { AccountQuota } from "../balance/index.ts"
-import { judge, parseDoorPolicy, type AccountPolicy } from "./policy.ts"
+import {
+  judge,
+  parseDoorPolicy,
+  parseRunMinutes,
+  type AccountPolicy,
+} from "./policy.ts"
 
 const NOW = 1_800_000_000
 const lent: AccountPolicy = {
@@ -44,6 +49,17 @@ describe("door policy config", () => {
     })
     assert.equal(p.a?.limit5h, 0.7)
     assert.equal(p.a?.limit7d, 0.5)
+  })
+
+  it("reads the length of a run, and refuses one that is no time", () => {
+    assert.equal(parseRunMinutes({}), undefined)
+    assert.equal(parseRunMinutes({ runMinutes: 90 }), 90)
+    for (const bad of [0, -1, 1441, Number.NaN, "90", null]) {
+      assert.throws(
+        () => parseRunMinutes({ runMinutes: bad }),
+        /door\.runMinutes/,
+      )
+    }
   })
 
   it("refuses paid extra without a daily maximum", () => {

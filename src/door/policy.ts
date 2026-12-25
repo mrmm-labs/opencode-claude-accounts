@@ -52,7 +52,8 @@ export function parseDoorPolicy(raw: unknown): Record<string, AccountPolicy> {
   if (raw === undefined) return {}
   if (!isObject(raw)) throw new Error("door: must be an object")
   for (const k of Object.keys(raw)) {
-    if (k !== "accounts") throw new Error(`door.${k}: unknown setting`)
+    if (k !== "accounts" && k !== "runMinutes")
+      throw new Error(`door.${k}: unknown setting`)
   }
   if (raw.accounts === undefined) return {}
   if (!isObject(raw.accounts)) {
@@ -178,4 +179,14 @@ export function judge(
     return { use: "paid", load, ...until }
   }
   return { use: "no", why: "limit", ...until }
+}
+
+/** How long this run of the door lasts, or undefined when it has no set end. */
+export function parseRunMinutes(raw: unknown): number | undefined {
+  if (!isObject(raw) || raw.runMinutes === undefined) return undefined
+  const m = raw.runMinutes
+  if (!(typeof m === "number" && m > 0 && m <= 1440)) {
+    throw new Error("door.runMinutes: must be above 0 and at most 1440")
+  }
+  return m
 }

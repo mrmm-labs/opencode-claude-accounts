@@ -9,12 +9,23 @@
  *   POST   /jobs        {"job", "models", "ttlSeconds"?} -> {"baseURL", "pass", "expiresAt"}
  *   DELETE /jobs/<job>  -> 204
  */
-import { existsSync, realpathSync, rmSync, statSync } from "node:fs"
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs"
 import { createServer, type Server } from "node:http"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { getConfig } from "../config.ts"
+import {
+  CONFIG_FILENAME,
+  CONFIG_FILENAME_JSON,
+  primeConfig,
+  stripJsonc,
+} from "../config.ts"
 import { initLogger } from "../logger.ts"
 import { openDoor, type Door, type JobRequest } from "./door.ts"
 
@@ -80,11 +91,40 @@ function patientFetch(): typeof fetch {
     fetch(input, { ...init, dispatcher } as RequestInit)) as typeof fetch
 }
 
+/**
+ * The plugin skips a settings file it cannot read, which suits a session. Here
+ * a slip would bring back the other `door` section, with its accounts, and
+ * renewing. So settings beside the socket count whole, or the door stays shut.
+ */
+function requireSettings(dir: string, door: unknown): void {
+  for (const name of [CONFIG_FILENAME, CONFIG_FILENAME_JSON]) {
+    const file = join(dir, name)
+    if (!existsSync(file)) continue
+    let own: Record<string, unknown> | null
+    try {
+      own = JSON.parse(stripJsonc(readFileSync(file, "utf8")))
+    } catch {
+      throw new Error(`door: ${name} beside the socket cannot be read`)
+    }
+    if (!own?.door || typeof own.door !== "object") {
+      throw new Error(`door: ${name} beside the socket has no door section`)
+    }
+    if ("runMinutes" in own) {
+      throw new Error(`door: runMinutes in ${name} belongs in its door section`)
+    }
+    if (JSON.stringify(own.door) !== JSON.stringify(door)) {
+      throw new Error(`door: other settings override ${name} beside the socket`)
+    }
+  }
+}
 async function main(sock: string, upstream?: string): Promise<void> {
   if (statSync(dirname(sock)).mode & 0o077) {
     throw new Error("door: the socket's folder must be open to its owner only")
   }
-  initLogger({ config: getConfig() })
+  // Settings beside the socket win over those in OpenCode's folder.
+  const config = primeConfig(dirname(sock))
+  requireSettings(dirname(sock), config.door)
+  initLogger({ config })
   const door = openDoor({
     fetchImpl: patientFetch(),
     ...(upstream ? { upstream: upstreamOf(upstream) } : {}),

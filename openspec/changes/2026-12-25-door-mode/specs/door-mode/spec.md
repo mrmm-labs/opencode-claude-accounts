@@ -60,6 +60,35 @@ The door SHALL use an account only when the `door` configuration enables it and 
 - **WHEN** no account may serve
 - **THEN** the answer is 429 with the earliest time one may, and Claude is not called
 
+### Requirement: A run of a fixed length
+
+With `door.runMinutes` set, the door SHALL NOT renew a login and SHALL serve only until that time has passed since its start.
+
+#### Scenario: A lent login would end during the run
+
+- **WHEN** a lent login is missing, or ends before the run's end plus 15 minutes
+- **THEN** the door does not start, and the message names no account and no time
+
+#### Scenario: Claude refuses the login during the run
+
+- **WHEN** a call gets a 401
+- **THEN** the door goes on only with a login that another process stored, and otherwise answers 403 with the reason
+
+#### Scenario: The run is over
+
+- **WHEN** a call comes after the run's end
+- **THEN** it is refused with 403 and the reason, and nothing is sent to Claude
+
+#### Scenario: Settings for one host
+
+- **WHEN** the control socket's folder has a `claude-auth.jsonc`
+- **THEN** its `door` section is used in place of the one in OpenCode's folder
+
+#### Scenario: Settings that do not count whole
+
+- **WHEN** a settings file beside the socket cannot be read, has no `door` section, or is overridden
+- **THEN** the door does not start
+
 ### Requirement: Paid extra
 
 The door SHALL use paid extra only on an account that allows it, only when a window is spent, and only while the day's booked cost plus the call's worst case fits its daily maximum.

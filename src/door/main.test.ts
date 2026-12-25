@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { chmodSync, mkdtempSync } from "node:fs"
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { join } from "node:path"
 import { describe, it } from "node:test"
@@ -14,11 +14,11 @@ const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url))
 /** Short, so the socket path fits what macOS allows. */
 const folder = () => mkdtempSync("/tmp/door-")
 
-function start(dir: string) {
+function start(dir: string, home = dir) {
   return spawn(
     process.execPath,
     ["--experimental-strip-types", MAIN, join(dir, "s"), "http://127.0.0.1:9"],
-    { env: { HOME: dir, PATH: "/usr/bin:/bin" } },
+    { env: { HOME: home, PATH: "/usr/bin:/bin" } },
   )
 }
 
@@ -37,6 +37,50 @@ const call = (dir: string, method: string, path: string, body?: unknown) =>
   })
 
 describe("the door as a process", () => {
+  it("reads its settings from the socket's folder too", async () => {
+    const dir = folder()
+    writeFileSync(join(dir, "claude-auth.jsonc"), '{"door":{"nope":1}}')
+    const p = start(dir, folder())
+    let err = ""
+    p.stderr.on("data", (c) => (err += String(c)))
+    // A door that took the settings would run on.
+    p.stdout.on("data", () => p.kill())
+    const [code] = await once(p, "close")
+    assert.equal(code, 1)
+    assert.match(err, /door\.nope: unknown setting/)
+  })
+
+  it("does not start on settings beside the socket that do not count whole", async () => {
+    const door = '"door":{"accounts":{},"runMinutes":5}'
+    for (const [files, why] of [
+      [{ "claude-auth.jsonc": `{${door} oops}` }, /cannot be read/],
+      [{ "claude-auth.jsonc": "null" }, /no door section/],
+      [{ "claude-auth.jsonc": '{"runMinutes":5}' }, /no door section/],
+      [
+        { "claude-auth.jsonc": '{"runMinutes":5,"door":{"accounts":{}}}' },
+        /belongs in its door section/,
+      ],
+      [
+        {
+          "claude-auth.jsonc": `{${door}}`,
+          "claude-auth.json": '{"door":{"accounts":{}}}',
+        },
+        /other settings override/,
+      ],
+    ] as Array<[Record<string, string>, RegExp]>) {
+      const dir = folder()
+      for (const [f, text] of Object.entries(files)) {
+        writeFileSync(join(dir, f), text)
+      }
+      const p = start(dir, folder())
+      let err = ""
+      p.stderr.on("data", (c) => (err += String(c)))
+      p.stdout.on("data", () => p.kill())
+      const [code] = await once(p, "close")
+      assert.equal(code, 1, String(why))
+      assert.match(err, why)
+    }
+  })
   it("opens and closes jobs over its socket", async () => {
     const dir = folder()
     const p = start(dir)
