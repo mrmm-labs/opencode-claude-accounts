@@ -20,10 +20,13 @@
  * permanently, which matters more here than strict mutual exclusion.
  */
 
+import { randomUUID } from "node:crypto"
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -31,8 +34,14 @@ import {
 import { dirname, join } from "node:path"
 import { dataFile } from "./paths.ts"
 
-/** A refresh that has not completed in this long is presumed dead. */
+/** A lock on a shared state file held this long is presumed dead. */
 export const LOCK_STALE_MS = 30_000
+
+/**
+ * The same for the refresh lock, which is held over up to two token requests of
+ * 15 s each and the Keychain calls around them.
+ */
+export const REFRESH_STALE_MS = 60_000
 
 export function lockDir(): string {
   return dataFile("locks")
@@ -64,9 +73,10 @@ export function isStale(
   lock: LockInfo | null,
   now: number = Date.now(),
   alive: (pid: number) => boolean = processAlive,
+  staleMs: number = LOCK_STALE_MS,
 ): boolean {
   if (!lock) return true
-  if (now - lock.at > LOCK_STALE_MS) return true
+  if (now - lock.at > staleMs) return true
   // Our own pid means a previous attempt in this process did not clean up.
   if (lock.pid === process.pid) return true
   return !alive(lock.pid)
@@ -86,8 +96,10 @@ export function processAlive(pid: number): boolean {
  * Try to take the lock for `source`.
  *
  * Returns a release function on success, or null when another live process holds
- * it. Never throws: if the lock cannot be written, refreshing unlocked is better
- * than not refreshing at all.
+ * it. The lock file appears whole or not at all (a hard link to a finished
+ * file), so of several processes that try at once exactly one gets it. Never
+ * throws: if the lock cannot be written, refreshing unlocked is better than not
+ * refreshing at all.
  */
 export function acquireRefreshLock(
   source: string,
@@ -99,18 +111,25 @@ export function acquireRefreshLock(
 ): (() => void) | null {
   const { dir = lockDir(), now = Date.now, alive = processAlive } = options
   const path = lockPathFor(source, dir)
+  const mine = `${path}.${process.pid}.${randomUUID()}`
 
   try {
-    const existing = readLock(path)
-    if (existing && !isStale(existing, now(), alive)) return null
-
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, JSON.stringify({ pid: process.pid, at: now() }), "utf8")
-
-    // Confirm we own it: a racing process may have written between the check
-    // and the write. Last writer wins, and the loser backs off.
-    const after = readLock(path)
-    if (after?.pid !== process.pid) return null
+    writeFileSync(mine, JSON.stringify({ pid: process.pid, at: now() }), {
+      encoding: "utf8",
+      mode: 0o600,
+    })
+    try {
+      if (!linkNew(mine, path)) {
+        const existing = readLock(path)
+        if (existing && !isStale(existing, now(), alive, REFRESH_STALE_MS)) {
+          return null
+        }
+        if (!clearStale(path, existing) || !linkNew(mine, path)) return null
+      }
+    } finally {
+      rmSync(mine, { force: true })
+    }
 
     return () => {
       try {
@@ -123,5 +142,39 @@ export function acquireRefreshLock(
   } catch {
     // Unable to coordinate; proceed rather than block authentication.
     return () => {}
+  }
+}
+
+/** Link `from` at `to`; false when `to` is already there. */
+function linkNew(from: string, to: string): boolean {
+  try {
+    linkSync(from, to)
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false
+    throw err
+  }
+}
+
+/**
+ * Move a stale lock out of the way. Two processes may both find it stale; the
+ * slower one could then move the faster one's new lock, so what was moved is
+ * read again and put back when it is not the lock that was judged.
+ */
+function clearStale(path: string, judged: LockInfo | null): boolean {
+  const aside = `${path}.${process.pid}.${randomUUID()}`
+  try {
+    renameSync(path, aside)
+  } catch {
+    // Someone else cleared it first; the link that follows decides.
+    return true
+  }
+  try {
+    const moved = readLock(aside)
+    if (moved?.pid === judged?.pid && moved?.at === judged?.at) return true
+    linkNew(aside, path)
+    return false
+  } finally {
+    rmSync(aside, { force: true })
   }
 }
