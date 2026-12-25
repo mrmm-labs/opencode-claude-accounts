@@ -48,6 +48,7 @@ import { buildRequestHeaders, fetchWithRetry } from "../request.ts"
 import { transformResponseStream } from "../transforms.ts"
 import {
   bookExtra,
+  hasLinkedMedia,
   hasMedia,
   nextDayS,
   settleExtra,
@@ -538,6 +539,15 @@ export function openDoor(options: DoorOptions = {}): Door {
       const { account, booking } = pick
       // Counting is free, and comes before a call that no booking covers.
       const counting = !fits && !booking
+      // What a link holds may change between the count and the call.
+      if (counting && hasLinkedMedia(sent)) {
+        return refuse(
+          res,
+          400,
+          "invalid_request_error",
+          "media must be inline, not given by URL or file id",
+        )
+      }
       const token = login(account)
       if (!token) {
         if (booking) settleExtra(booking, 0)

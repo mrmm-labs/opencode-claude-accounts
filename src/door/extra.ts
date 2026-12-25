@@ -138,3 +138,18 @@ export function hasMedia(v: unknown): boolean {
   if (o.type === "image" || o.type === "document") return true
   return Object.values(o).some(hasMedia)
 }
+
+/** Media whose bytes are in the request itself, so that it cannot change. */
+const INLINE = new Set(["base64", "text", "content"])
+
+/** Whether Claude would fetch some media from elsewhere, or may do so. */
+export function hasLinkedMedia(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(hasLinkedMedia)
+  if (!v || typeof v !== "object") return false
+  const o = v as Record<string, unknown>
+  if ((o.type === "image" || o.type === "document") && o.source) {
+    const { type } = o.source as { type?: unknown }
+    if (!INLINE.has(type as string)) return true
+  }
+  return Object.values(o).some(hasLinkedMedia)
+}

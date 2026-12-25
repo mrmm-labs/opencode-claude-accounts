@@ -98,6 +98,11 @@ The door SHALL use paid extra only on an account that allows it, only when a win
 - **WHEN** a call that no booking covers may hold more than 200,000 tokens
 - **THEN** its tokens are counted first, and it is refused when they are more or unknown
 
+#### Scenario: Media given by link
+
+- **WHEN** a call that no booking covers has an image or document whose bytes are not in the request
+- **THEN** it is refused, and Claude is not called
+
 #### Scenario: Aborted paid call
 
 - **WHEN** a paid call ends before its usage is known

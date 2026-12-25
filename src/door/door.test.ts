@@ -592,6 +592,73 @@ describe("what a job tries to slip past the door", () => {
       res.end(JSON.stringify({ input_tokens: tokens }))
     }
 
+  /** A turn with `block`, after a tool result that holds `result`. */
+  const media = (block: object, result: object[] = []) => ({
+    ...BODY,
+    messages: [
+      { role: "user", content: "look" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t", name: "read", input: {} }],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t", content: result },
+          block,
+        ],
+      },
+    ],
+  })
+  const linked = {
+    type: "document",
+    source: { type: "url", url: "https://example.com/a.pdf" },
+  }
+
+  it("cannot send media that lies elsewhere, which may change once counted", async () => {
+    const text = { type: "text", text: "hi" }
+    for (const body of [
+      media(linked),
+      media({ type: "image", source: { type: "url", url: "https://e.com/a" } }),
+      media({ type: "image", source: { type: "file", file_id: "file_1" } }),
+      media({ type: "image", source: { type: "later" } }),
+      media({
+        type: "document",
+        source: { type: "content", content: [linked] },
+      }),
+      media(text, [linked]),
+    ]) {
+      const { job } = await setup({ a: { extra: true } })
+      reply = counted(10)
+      const res = await ask(job, { body })
+      assert.equal(res.status, 400, JSON.stringify(body))
+      assert.match(res.text, /media must be inline/)
+      assert.equal(res.headers.get("x-door-unsent"), "1")
+      assert.equal(seen.length, 0)
+    }
+  })
+
+  it("sends inline media, and linked media that a booking covers", async () => {
+    const pixel = {
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "AA==" },
+    }
+    const free = await setup({ a: {} })
+    reply = counted(10)
+    assert.equal((await ask(free.job, { body: media(pixel) })).status, 200)
+    assert.equal(seen.length, 2)
+
+    const booked = await setup({
+      a: {
+        five: 100,
+        extra: true,
+        policy: { paidExtra: true, paidExtraDailyMaxUsd: 500 },
+      },
+    })
+    assert.equal((await ask(booked.job, { body: media(linked) })).status, 200)
+    assert.equal(seen.length, 1)
+  })
+
   it("cannot send a prompt that may need paid extra", async () => {
     const pdf = {
       ...BODY,
@@ -601,7 +668,11 @@ describe("what a job tries to slip past the door", () => {
           content: [
             {
               type: "document",
-              source: { type: "url", url: "https://example.com/a.pdf" },
+              source: {
+                type: "base64",
+                media_type: "application/pdf",
+                data: "AA==",
+              },
             },
           ],
         },
