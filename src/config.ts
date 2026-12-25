@@ -688,6 +688,11 @@ export type ClaudeAuthConfig = {
    */
   contextEditing: boolean | ContextEditingOptions
   /**
+   * Accounts lent to jobs by door mode. Kept as written: `door/policy.ts`
+   * refuses what it does not understand, where this file would skip it.
+   */
+  door?: unknown
+  /**
    * Record the SHAPE of outgoing requests for later analysis: which system
    * blocks, how large, which tools, how much is cacheable. "off" by default
    * because a request body contains the conversation.
@@ -1076,6 +1081,8 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
       }
     }
   }
+
+  if (r.door !== undefined) out.door = r.door
 
   if (typeof r.retryPrefillError === "boolean")
     out.retryPrefillError = r.retryPrefillError

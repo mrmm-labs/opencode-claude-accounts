@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { afterEach, describe, it } from "node:test"
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -18,6 +18,7 @@ import {
   lockPathFor,
   LOCK_STALE_MS,
   readLock,
+  REFRESH_STALE_MS,
 } from "./refresh-lock.ts"
 
 const dir = () => mkdtempSync(join(tmpdir(), "cauth-lock-"))
@@ -76,7 +77,10 @@ describe("acquire", () => {
     const d = dir()
     writeFileSync(
       lockPathFor("acct", d),
-      JSON.stringify({ pid: 999_999, at: Date.now() - LOCK_STALE_MS - 1000 }),
+      JSON.stringify({
+        pid: 999_999,
+        at: Date.now() - REFRESH_STALE_MS - 1000,
+      }),
     )
     assert.ok(take("acct", d, { alive: () => true }))
   })
@@ -132,5 +136,27 @@ describe("staleness", () => {
       isStale({ pid: 999_999, at: Date.now() }, Date.now(), () => true),
       false,
     )
+  })
+})
+
+describe("the refresh lock between processes", () => {
+  it("stays held as long as a slow renewal may take", () => {
+    const d = dir()
+    writeFileSync(
+      lockPathFor("acct", d),
+      JSON.stringify({ pid: 999_999, at: Date.now() - LOCK_STALE_MS - 1000 }),
+    )
+    assert.equal(take("acct", d, { alive: () => true }), null)
+  })
+
+  it("leaves no helper files behind", () => {
+    const d = dir()
+    acquireRefreshLock("acct", { dir: d })?.()
+    writeFileSync(
+      lockPathFor("acct", d),
+      JSON.stringify({ pid: 999_999, at: Date.now() }),
+    )
+    acquireRefreshLock("acct", { dir: d, alive: () => false })?.()
+    assert.deepEqual(readdirSync(d), [])
   })
 })

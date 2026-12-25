@@ -135,6 +135,24 @@ flowchart LR
 Rotation is checked on a timer, after every quota reading and on a 429. A pin
 blocks it when `pinBlocksRotation` is on.
 
+## Door mode
+
+`src/door/` is a third process, started by an automation host rather than by OpenCode.
+It shares the credentials, quota, request and price modules with the plugin.
+
+| File        | Does                                                                |
+| ----------- | ------------------------------------------------------------------- |
+| `door.ts`   | per-job address and pass, account choice, sending, answers          |
+| `policy.ts` | reads the `door` config; decides free, paid or not available (pure) |
+| `extra.ts`  | books paid extra at its worst case until the real cost is known     |
+| `main.ts`   | the runnable process and its control socket                         |
+
+It never writes the operator's selection or `auth.json`. It does write what is true of
+the account for everyone: quota readings, usage lines and renewed logins. Ejections stay
+in the memory of each process. The
+plugin and the door may both renew a login, so `renewAccount` holds the per-account lock
+over read, renew and store.
+
 ## When every account is spent
 
 ```mermaid

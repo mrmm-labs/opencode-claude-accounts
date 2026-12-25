@@ -468,6 +468,7 @@ function which(bin: string): string | null {
 
 export function refreshViaOAuth(
   refreshToken: string,
+  url: string = OAUTH_TOKEN_URL,
 ): ClaudeCredentials | null {
   const body = new URLSearchParams({
     grant_type: "refresh_token",
@@ -487,7 +488,7 @@ export function refreshViaOAuth(
   for (const transport of transports) {
     try {
       log("refresh_started", { source: "oauth", transport: transport.name })
-      const result = transport.run(OAUTH_TOKEN_URL, body)
+      const result = transport.run(url, body)
       const creds = parseOAuthResponse(result, refreshToken)
       if (!creds) {
         log("refresh_failed", {
@@ -574,6 +575,7 @@ function refreshViaCli(configDir?: string, requireConfigDir = false): boolean {
  */
 function waitForForeignRefresh(
   target: ClaudeAccount,
+  usable: (c: ClaudeCredentials) => boolean,
   budgetMs = 5000,
   stepMs = 250,
 ): ClaudeCredentials | null {
@@ -581,7 +583,7 @@ function waitForForeignRefresh(
   while (Date.now() < deadline) {
     try {
       const fresh = refreshAccount(target.source, target.configDir)
-      if (fresh && fresh.expiresAt > Date.now() + 60_000) {
+      if (fresh && usable(fresh)) {
         target.credentials = fresh
         log("refresh_adopted_foreign", {
           source: target.source,
@@ -600,6 +602,83 @@ function waitForForeignRefresh(
   }
   log("refresh_wait_timeout", { source: target.source, budgetMs })
   return null
+}
+
+/**
+ * Renew one account's own login, at most once across every process on this
+ * machine.
+ *
+ * Renewing rotates the refresh token, so the whole of "read the stored login,
+ * renew it, store the new one" happens under the per-account lock. Letting the
+ * lock go before the store would let the next process read, and spend, the
+ * refresh token that was just used up.
+ *
+ * `thresholdMs` of Infinity means the server refused the token in hand: any
+ * other token still valid at the source is then newer and is taken as it is.
+ *
+ * Returns "busy" when another process still holds the lock after the wait, and
+ * null when the renewal was refused. Never uses the CLI or another account.
+ */
+export function renewAccount(
+  target: ClaudeAccount,
+  thresholdMs = 60_000,
+  refresh: (refreshToken: string) => ClaudeCredentials | null = refreshViaOAuth,
+): ClaudeCredentials | "busy" | null {
+  const held = target.credentials
+  const fresh = (c: ClaudeCredentials): boolean =>
+    Number.isFinite(thresholdMs)
+      ? c.expiresAt > Date.now() + thresholdMs
+      : c.expiresAt > Date.now() + 60_000 && c.accessToken !== held.accessToken
+
+  let release = acquireRefreshLock(target.source)
+  if (!release) {
+    log("refresh_deferred", {
+      source: target.source,
+      reason: "another process is refreshing this account",
+    })
+    const fromOther = waitForForeignRefresh(target, fresh)
+    if (fromOther) return fromOther
+    release = acquireRefreshLock(target.source)
+    if (!release) return "busy"
+  }
+
+  try {
+    let refreshToken = held.refreshToken
+    try {
+      const stored = refreshAccount(target.source, target.configDir)
+      if (stored && fresh(stored)) {
+        target.credentials = stored
+        log("refresh_not_needed", {
+          source: target.source,
+          reason: "source already holds a fresh token",
+          expiresAt: stored.expiresAt,
+        })
+        return stored
+      }
+      if (stored?.refreshToken && stored.refreshToken !== refreshToken) {
+        log("refresh_token_rotated_elsewhere", { source: target.source })
+        refreshToken = stored.refreshToken
+      }
+    } catch {
+      // The source cannot be read now; the login in memory is what there is.
+    }
+    if (!refreshToken) return null
+
+    const renewed = refresh(refreshToken)
+    if (!renewed || renewed.expiresAt <= Date.now() + 60_000) return null
+    target.credentials = renewed
+    // The stored refresh token is used up, so one failed write is not the end.
+    const stored = [1, 2, 3].some(() =>
+      writeBackCredentials(target.source, renewed, target.configDir),
+    )
+    if (!stored) {
+      // This process goes on from memory; others still see the used-up login.
+      log("renew_store_failed", { source: target.source })
+    }
+    return renewed
+  } finally {
+    release()
+  }
 }
 
 export function refreshIfNeeded(
@@ -643,61 +722,28 @@ export function refreshIfNeeded(
   })
 
   if (creds.refreshToken) {
-    // Refreshing rotates the token and revokes access tokens already issued for
-    // this account, so two processes doing it concurrently revoke each other.
-    // Take a per-account lock; a process that cannot get it waits for the holder
-    // rather than issuing a competing refresh.
-    const release = acquireRefreshLock(target.source)
-    if (!release) {
-      log("refresh_deferred", {
+    const renewed = renewAccount(target, thresholdMs)
+    if (renewed === "busy") {
+      // A second renewal, ours or the CLI's, would log the holder out.
+      log("refresh_skipped", {
         source: target.source,
-        reason: "another process is refreshing this account",
+        reason: "another process is still refreshing this account",
       })
-      const fromOther = waitForForeignRefresh(target)
-      if (fromOther) return fromOther
+      return tryFallbackAccount(target.source)
     }
-
-    try {
-      // The lock holder has very likely just written a good token. Re-read
-      // before spending one: the in-memory copy may already be superseded, and
-      // refreshing with a superseded token is what revokes everyone else.
-      const onDisk = refreshAccount(target.source, target.configDir)
-      if (onDisk && onDisk.expiresAt > Date.now() + thresholdMs) {
-        target.credentials = onDisk
-        log("refresh_not_needed", {
-          source: target.source,
-          reason: "source already holds a fresh token",
-          expiresAt: onDisk.expiresAt,
-        })
-        release?.()
-        return onDisk
-      }
-      if (onDisk?.refreshToken && onDisk.refreshToken !== creds.refreshToken) {
-        log("refresh_token_rotated_elsewhere", { source: target.source })
-        creds.refreshToken = onDisk.refreshToken
-      }
-    } catch {
-      // Fall through to the refresh below.
-    }
-
-    const oauthCreds = refreshViaOAuth(creds.refreshToken)
-    release?.()
-    if (oauthCreds && oauthCreds.expiresAt > Date.now() + 60_000) {
+    if (renewed) {
       emitNotice({
         kind: "refresh-succeeded",
         source: target.source,
         extendedByMinutes: Math.max(
           0,
-          Math.round((oauthCreds.expiresAt - previousExpiry) / 60_000),
+          Math.round((renewed.expiresAt - previousExpiry) / 60_000),
         ),
         via: "oauth",
       })
-      target.credentials = oauthCreds
-      writeBackCredentials(target.source, oauthCreds, target.configDir)
-      return oauthCreds
+      return renewed
     }
   }
-
   log("refresh_fallback_cli", { source: target.source })
   const isSuffixedAccount =
     target.source !== PRIMARY_SERVICE &&
@@ -839,25 +885,18 @@ export function forceRefreshActiveAccount(
   const account = getActiveAccount()
   if (!account?.credentials.refreshToken) return null
 
-  const oauthCreds = refresh(account.credentials.refreshToken)
-  if (oauthCreds && oauthCreds.expiresAt > Date.now() + 60_000) {
-    account.credentials = oauthCreds
-    if (!writeBackCredentials(account.source, oauthCreds)) {
-      // Session continues from memory/cache; a later source re-read may
-      // resurrect the rejected token and trigger another refresh.
-      log("force_refresh_writeback_failed", { source: account.source })
-    }
+  const renewed = renewAccount(account, Number.POSITIVE_INFINITY, refresh)
+  if (renewed && renewed !== "busy") {
     accountCacheMap.set(account.source, {
-      creds: oauthCreds,
+      creds: renewed,
       cachedAt: Date.now(),
     })
-    return oauthCreds
+    return renewed
   }
 
   log("force_refresh_failed", { source: account.source })
   return null
 }
-
 /**
  * Drop the active account's cached credentials so the next
  * getCachedCredentials() call re-reads from the source, bypassing the

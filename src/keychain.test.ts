@@ -14,6 +14,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import {
   buildAccountLabels,
+  keychainStoreLine,
   keychainSuffixForDir,
   parseCredentials,
   readAllClaudeAccounts as readAllClaudeAccountsReal,
@@ -1099,5 +1100,22 @@ describe("readAllClaudeAccounts with a slow or refused entry", () => {
   it("does not treat a denied entry as a timeout", async () => {
     const m = await load({ "Claude Code-credentials": 128 })
     assert.throws(() => m.readAllClaudeAccounts(), /denied/)
+  })
+})
+
+describe("keychainStoreLine", () => {
+  it("carries the login as hex and quotes the names", () => {
+    const line = keychainStoreLine("Claude Code-credentials", "me", '{"a":"b"}')
+    assert.equal(
+      line,
+      `add-generic-password -U -s "Claude Code-credentials" -a "me" -X ${Buffer.from('{"a":"b"}').toString("hex")}\n`,
+    )
+  })
+
+  it("refuses names that would end the quotes, and lines that would be cut", () => {
+    assert.equal(keychainStoreLine('x" -T "', "me", "{}"), null)
+    assert.equal(keychainStoreLine("x", "me\nfoo", "{}"), null)
+    assert.equal(keychainStoreLine("x", "me", "a".repeat(2000)), null)
+    assert.ok(keychainStoreLine("x", "me", "a".repeat(1900)))
   })
 })

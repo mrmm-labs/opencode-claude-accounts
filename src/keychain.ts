@@ -5,6 +5,9 @@ import {
   existsSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs"
 import { homedir } from "node:os"
@@ -502,6 +505,35 @@ function getKeychainAccountName(serviceName: string): string | null {
   }
 }
 
+/** `security -i` cuts a command line at 4096 bytes. */
+const SECURITY_LINE_MAX = 4000
+
+/**
+ * The `security -i` line that stores `blob`, or null when it does not fit.
+ * Read from stdin, so the login is never in a process argument, which every
+ * process of this user can list.
+ */
+export function keychainStoreLine(
+  service: string,
+  account: string,
+  blob: string,
+): string | null {
+  if (/["\\\n\r]/.test(service + account)) return null
+  const hex = Buffer.from(blob, "utf-8").toString("hex")
+  const line = `add-generic-password -U -s "${service}" -a "${account}" -X ${hex}\n`
+  return Buffer.byteLength(line) <= SECURITY_LINE_MAX ? line : null
+}
+
+/** Whether a renewed login of this source can be stored without showing it. */
+export function storesPrivately(source: string): boolean {
+  if (source === "file") return true
+  const raw = readKeychainService(source)
+  // Tokens may grow a little when they rotate.
+  return (
+    !!raw && keychainStoreLine(source, source, raw + " ".repeat(200)) !== null
+  )
+}
+
 export function writeBackCredentials(
   source: string,
   creds: ClaudeCredentials,
@@ -514,6 +546,7 @@ export function writeBackCredentials(
   }
 
   if (source === "file") {
+    let tmp: string | undefined
     try {
       const dir =
         configDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")
@@ -521,13 +554,19 @@ export function writeBackCredentials(
       const raw = readFileSync(credPath, "utf-8")
       const updated = updateCredentialBlob(raw, newCreds)
       if (!updated) return false
-      writeFileSync(credPath, updated, { encoding: "utf-8", mode: 0o600 })
+      // Whole or not at all: another process may read it at any moment.
+      const target = realpathSync(credPath)
+      tmp = `${target}.${process.pid}.tmp`
+      writeFileSync(tmp, updated, { encoding: "utf-8", mode: 0o600 })
       if (process.platform !== "win32") {
-        chmodSync(credPath, 0o600)
+        chmodSync(tmp, 0o600)
       }
+      renameSync(tmp, target)
       log("writeback_success", { source, configDir: dir })
       return true
     } catch {
+      // It holds a working login.
+      if (tmp) rmSync(tmp, { force: true })
       log("writeback_failed", { source, configDir: configDir ?? null })
       return false
     }
@@ -540,20 +579,33 @@ export function writeBackCredentials(
       const updated = updateCredentialBlob(raw, newCreds)
       if (!updated) return false
       const accountName = getKeychainAccountName(source) ?? source
-      execFileSync(
-        "/usr/bin/security",
-        [
-          "add-generic-password",
-          "-s",
-          source,
-          "-a",
-          accountName,
-          "-w",
-          updated,
-          "-U",
-        ],
-        { timeout: 2000, stdio: "ignore" },
-      )
+      const line = keychainStoreLine(source, accountName, updated)
+      if (line) {
+        execFileSync("/usr/bin/security", ["-i"], {
+          timeout: 2000,
+          input: line,
+          stdio: ["pipe", "ignore", "ignore"],
+        })
+        // `security -i` can end with 0 although its command failed.
+        if (readKeychainService(source) !== updated) {
+          throw new Error("the stored login did not change")
+        }
+      } else {
+        execFileSync(
+          "/usr/bin/security",
+          [
+            "add-generic-password",
+            "-s",
+            source,
+            "-a",
+            accountName,
+            "-w",
+            updated,
+            "-U",
+          ],
+          { timeout: 2000, stdio: "ignore" },
+        )
+      }
       log("writeback_success", { source, accountName })
       return true
     } catch {

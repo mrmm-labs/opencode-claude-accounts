@@ -854,6 +854,7 @@ describe("credential caching", () => {
         expiresAt: now + 10 * 60_000,
       },
     }
+    keychainModule.__setCredentials({ ...account.credentials })
     credentialsModule.initAccounts([account])
 
     const newCreds = {
@@ -888,10 +889,32 @@ describe("credential caching", () => {
 
   it("forceRefreshActiveAccount returns null and leaves the account untouched on failure", async () => {
     const now = Date.now()
+    const { credentialsModule, keychainModule } =
+      await loadCredentialsWithCountingKeychain(now + 10 * 60_000)
+
+    const account = {
+      label: "Account 1",
+      source: "keychain",
+      credentials: {
+        accessToken: "rejected-token",
+        refreshToken: "refresh-token",
+        expiresAt: now + 10 * 60_000,
+      },
+    }
+    keychainModule.__setCredentials({ ...account.credentials })
+    credentialsModule.initAccounts([account])
+
+    const result = credentialsModule.forceRefreshActiveAccount(() => null)
+
+    assert.equal(result, null)
+    assert.equal(account.credentials.accessToken, "rejected-token")
+  })
+
+  it("forceRefreshActiveAccount takes the login another process already renewed", async () => {
+    const now = Date.now()
     const { credentialsModule } = await loadCredentialsWithCountingKeychain(
       now + 10 * 60_000,
     )
-
     const account = {
       label: "Account 1",
       source: "keychain",
@@ -903,10 +926,12 @@ describe("credential caching", () => {
     }
     credentialsModule.initAccounts([account])
 
-    const result = credentialsModule.forceRefreshActiveAccount(() => null)
+    const result = credentialsModule.forceRefreshActiveAccount(() => {
+      throw new Error("the stored login must not be renewed again")
+    })
 
-    assert.equal(result, null)
-    assert.equal(account.credentials.accessToken, "rejected-token")
+    assert.equal(result?.accessToken, "token")
+    assert.equal(account.credentials.accessToken, "token")
   })
 
   it("invalidateCredentialCache forces the next read to bypass the 30s TTL", async () => {

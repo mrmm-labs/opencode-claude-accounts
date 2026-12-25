@@ -31,6 +31,7 @@ export type DataFile =
   | "optimize.md"
   | "capture-mark.json"
   | "captures"
+  | "door-extra.json"
 
 /** Old loose name -> name inside the folder. */
 const LEGACY: Record<string, DataFile> = {

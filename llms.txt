@@ -51,6 +51,13 @@ Runtime facts worth knowing before reading code:
   sessions cannot revoke each other's tokens.
 - [src/signing.ts](src/signing.ts): request signing helpers.
 
+## Door mode (fork-owned)
+
+- [src/door/door.ts](src/door/door.ts): serves jobs of an automation host through a
+  per-job loopback address and temporary pass, with the plugin's own modules.
+- [src/door/policy.ts](src/door/policy.ts): which accounts are lent, and how far.
+- [src/door/main.ts](src/door/main.ts): the runnable process and its control socket.
+
 ## Request shaping (upstream-owned)
 
 - [src/transforms.ts](src/transforms.ts): body/stream transforms for API compatibility.
