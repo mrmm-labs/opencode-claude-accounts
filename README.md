@@ -530,8 +530,8 @@ A `claude-auth.jsonc` in the socket's folder wins over the one in OpenCode's fol
 to the config your sessions read. The door does not start when that file cannot be read or
 has no `door` section.
 
-Start it with `node dist/door/main.js <socket>`, with the socket in a folder only you
-can open. It prints `ready`, then takes:
+Start it with Node 22, `node dist/door/main.js <socket>`, with the socket in a folder only
+you can open; it refuses another Node version. It prints `ready`, then takes:
 
 | Call                 | Body                           | Answer                         |
 | -------------------- | ------------------------------ | ------------------------------ |

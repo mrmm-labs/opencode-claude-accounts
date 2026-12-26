@@ -118,6 +118,11 @@ function requireSettings(dir: string, door: unknown): void {
   }
 }
 async function main(sock: string, upstream?: string): Promise<void> {
+  // patientFetch builds on the fetch agent inside Node, which 24 changed.
+  const { node } = process.versions
+  if (!("bun" in process.versions) && node.split(".")[0] !== "22") {
+    throw new Error(`door: needs Node 22, this is Node ${node}`)
+  }
   if (statSync(dirname(sock)).mode & 0o077) {
     throw new Error("door: the socket's folder must be open to its owner only")
   }
