@@ -14,10 +14,16 @@ const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url))
 /** Short, so the socket path fits what macOS allows. */
 const folder = () => mkdtempSync("/tmp/door-")
 
-function start(dir: string, home = dir) {
+function start(dir: string, home = dir, node: string[] = []) {
   return spawn(
     process.execPath,
-    ["--experimental-strip-types", MAIN, join(dir, "s"), "http://127.0.0.1:9"],
+    [
+      ...node,
+      "--experimental-strip-types",
+      MAIN,
+      join(dir, "s"),
+      "http://127.0.0.1:9",
+    ],
     { env: { HOME: home, PATH: "/usr/bin:/bin" } },
   )
 }
@@ -115,6 +121,19 @@ describe("the door as a process", () => {
     }
     const [code] = await once(p, "exit")
     assert.equal(code, 0)
+  })
+
+  it("starts on Node 22 only, and says so", async () => {
+    const dir = folder()
+    const other =
+      'data:text/javascript,Object.defineProperty(process,"versions",{value:{...process.versions,node:"24.1.0"}})'
+    const p = start(dir, dir, ["--import", other])
+    let err = ""
+    p.stderr.on("data", (c) => (err += String(c)))
+    p.stdout.on("data", () => p.kill())
+    const [code] = await once(p, "close")
+    assert.equal(code, 1)
+    assert.equal(err.trim(), "door: needs Node 22, this is Node 24.1.0")
   })
 
   it("does not start in a folder others can open", async () => {
