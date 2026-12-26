@@ -36,6 +36,27 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.4.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.3.0...v5.4.0) (2026-12-26)
+
+
+### Features
+
+* door mode for jobs that must not see a login ([#69](https://github.com/mrmm-labs/opencode-claude-accounts/issues/69)) ([e35b5b8](https://github.com/mrmm-labs/opencode-claude-accounts/commit/e35b5b8fea079a92a966846534e98538b3c0d1d1))
+* **door:** run for a fixed time without renewing a login ([#70](https://github.com/mrmm-labs/opencode-claude-accounts/issues/70)) ([fc61358](https://github.com/mrmm-labs/opencode-claude-accounts/commit/fc613580dd2132b0c74d32dea62eb1f50168c86a))
+* **otel:** headersFile, OTLP metrics, session title off by default ([#61](https://github.com/mrmm-labs/opencode-claude-accounts/issues/61)) ([699102f](https://github.com/mrmm-labs/opencode-claude-accounts/commit/699102f2db6c3694ba72929d5b065fb7e49a3d94))
+* **v2:** offer web search through the balanced accounts ([#73](https://github.com/mrmm-labs/opencode-claude-accounts/issues/73)) ([4dc5fea](https://github.com/mrmm-labs/opencode-claude-accounts/commit/4dc5feaef2dc02a56ec41d42065853dd2133e308))
+
+
+### Bug Fixes
+
+* **door:** refuse media given by link unless a booking covers the call ([#71](https://github.com/mrmm-labs/opencode-claude-accounts/issues/71)) ([7fc62e8](https://github.com/mrmm-labs/opencode-claude-accounts/commit/7fc62e88d6f3a7c5ce38b3f58751be8ae4ceff9e))
+* **door:** refuse to start on another Node than 22 ([#72](https://github.com/mrmm-labs/opencode-claude-accounts/issues/72)) ([ebad2f1](https://github.com/mrmm-labs/opencode-claude-accounts/commit/ebad2f1b84c498f09d806c691322689a0dcb4e26))
+* keep the effort parameter for Haiku 5.5 ([#65](https://github.com/mrmm-labs/opencode-claude-accounts/issues/65)) ([7fff60d](https://github.com/mrmm-labs/opencode-claude-accounts/commit/7fff60d91faf658b58f2c8bdb254b82706e18085))
+* **otel:** send bucket counts with the duration histogram ([#63](https://github.com/mrmm-labs/opencode-claude-accounts/issues/63)) ([506cf5f](https://github.com/mrmm-labs/opencode-claude-accounts/commit/506cf5ffcc7b95a0ede37793a957821623b33a2a))
+* price each Claude model version at its current list price ([#64](https://github.com/mrmm-labs/opencode-claude-accounts/issues/64)) ([448df7f](https://github.com/mrmm-labs/opencode-claude-accounts/commit/448df7fa2beca6bd7609eb936e8d509ecf5e98d5))
+* require a per-start secret on the OpenCode 2 loopback proxy ([#67](https://github.com/mrmm-labs/opencode-claude-accounts/issues/67)) ([25efe25](https://github.com/mrmm-labs/opencode-claude-accounts/commit/25efe25dc39e5398a9848d3e26d8fa6b9ebfeda7))
+* retry a timed out Keychain read instead of starting without credentials ([#66](https://github.com/mrmm-labs/opencode-claude-accounts/issues/66)) ([1f8c47b](https://github.com/mrmm-labs/opencode-claude-accounts/commit/1f8c47b63104b2426af5d6af3ad7d58159c70175))
+
 ## [5.3.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.2.0...v5.3.0) (2026-12-23)
 
 
