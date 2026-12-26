@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import { primeConfig, resetConfigCache } from "./config.ts"
+import { SESSION_HEADER } from "./balance/sessions.ts"
 import { PLUGIN_ID, setup } from "./v2.ts"
 
 type Callback = (event: Record<string, unknown>) => unknown
@@ -56,6 +57,70 @@ function fakeContext() {
 }
 
 describe("v2 adapter", () => {
+  it("offers a web search that goes through the V1 fetch under the asking session", async () => {
+    let session: string | null = null
+    const v1 = async () => ({
+      auth: {
+        provider: "anthropic",
+        loader: async () => ({
+          fetch: async (_input: string, init: RequestInit) => {
+            session = new Headers(init.headers).get(SESSION_HEADER)
+            return Response.json({
+              content: [
+                {
+                  type: "web_search_tool_result",
+                  content: [{ url: "https://a.test", title: "A" }],
+                },
+              ],
+            })
+          },
+        }),
+        methods: [],
+      },
+    })
+    const { ctx } = fakeContext()
+    const before: Callback[] = []
+    const providers: Array<{
+      id: string
+      execute: (i: unknown, c: unknown) => Promise<unknown>
+    }> = []
+    const cleanup = await setup(
+      {
+        ...ctx,
+        tool: {
+          ...ctx.tool,
+          hook: async (name: string, cb: Callback) => {
+            if (name === "execute.before") before.push(cb)
+          },
+        },
+        websearch: {
+          transform: async (cb: (editor: unknown) => void) =>
+            cb({ add: (p: (typeof providers)[number]) => providers.push(p) }),
+        },
+      } as never,
+      v1 as never,
+    )
+    try {
+      assert.equal(providers[0]?.id, "claude-accounts")
+      for (const hook of before)
+        await hook({
+          tool: "websearch",
+          sessionID: "ses_9",
+          input: { query: "q" },
+        })
+      const results = await providers[0]!.execute(
+        { query: "q" },
+        { signal: new AbortController().signal },
+      )
+      assert.deepEqual(results, [
+        { url: "https://a.test", title: "A", time: {} },
+      ])
+      assert.equal(session, "ses_9")
+    } finally {
+      await (cleanup as undefined | (() => unknown))?.()
+    }
+  })
+
   it("routes the anthropic provider through the V1 fetch and adapts its hooks", async () => {
     const seen: Array<{ url: string; body: unknown; session: string | null }> =
       []

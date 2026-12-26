@@ -373,6 +373,10 @@ export function transformParsed(
   // the mcp_ prefix (e.g. mcp_Bash, mcp_Read). Apply the same convention.
   if (Array.isArray(parsed.tools)) {
     parsed.tools = parsed.tools.map((tool) => {
+      // Anthropic's own tools (web_search_...) are refused under another name.
+      const type = tool["type"]
+      if (typeof type === "string" && type !== "custom") return tool
+
       const renamed = {
         ...tool,
         name: tool.name ? prefixName(tool.name) : tool.name,

@@ -18,6 +18,8 @@
  *   tool.execute.before/after    -> tool hooks execute.before/after
  *   event (session title/parent) -> session.get, once per session
  *
+ * Web search has no V1 hook: a provider here sends it through the same fetch.
+ *
  * There is one V1 plugin instance per V2 plugin instance, so the balancer,
  * timers and caches behave exactly as they did under V1.
  */
@@ -30,6 +32,7 @@ import { z } from "zod"
 
 import { getConfig } from "./config.ts"
 import { log } from "./logger.ts"
+import { SEARCH_AGENT, searchWeb } from "./websearch.ts"
 
 type Context = Parameters<V2Plugin.Plugin["setup"]>[0]
 type V1Hooks = Awaited<ReturnType<V1Plugin>>
@@ -323,6 +326,33 @@ export async function setup(ctx: Context, v1: V1Plugin) {
               : {},
         } as never,
       )
+    })
+  }
+
+  // --- Web search ----------------------------------------------------------
+  // An OpenCode without this domain must still get its Claude provider.
+  if (claudeFetch && ctx.websearch) {
+    // A provider is given the query only; the tool call knows the session.
+    const sessions = new Map<string, string>()
+    const queryOf = (e: { tool: string; input: unknown }) =>
+      e.tool === SEARCH_AGENT
+        ? (e.input as { query?: string } | undefined)?.query
+        : undefined
+    await ctx.tool.hook("execute.before", async (e) => {
+      const query = queryOf(e)
+      if (query) sessions.set(query, e.sessionID)
+    })
+    await ctx.tool.hook("execute.after", async (e) => {
+      const query = queryOf(e)
+      if (query) sessions.delete(query)
+    })
+    await ctx.websearch.transform((editor) => {
+      editor.add({
+        id: PLUGIN_ID,
+        name: "Claude accounts",
+        execute: ({ query }, { signal }) =>
+          searchWeb(claudeFetch, query, signal, sessions.get(query)),
+      })
     })
   }
 
