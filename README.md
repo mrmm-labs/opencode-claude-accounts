@@ -389,6 +389,23 @@ by OpenCode, which ships as a Bun binary, while its own tests run under
 `.1`; `least-used` reads it through a 30s cache so telemetry never costs more
 than the thing it measures.
 
+### Web search
+
+On OpenCode 2 the plugin offers a web search provider, so searches use the same
+accounts as your chats instead of a separate search key. Select it in
+`opencode.jsonc`:
+
+```jsonc
+"websearch": { "provider": "claude-accounts" }
+```
+
+Each search is one Haiku request that uses Claude's own search tool. It is
+balanced, retried and limited like any other request, and it is recorded under
+the agent name `websearch` in the usage log, the metrics and the traces. It
+counts against the session that asked when OpenCode reports the search as a
+tool call, and stands alone otherwise. The recorded cost covers tokens only,
+not Anthropic's API price per search.
+
 ### What is in the prompt
 
 Every request carries a system prompt, a tool schema for each registered tool,
