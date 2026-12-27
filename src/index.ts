@@ -97,6 +97,7 @@ import {
   type Point,
 } from "./otel-metrics.ts"
 import { otelSpool, Spool } from "./spool.ts"
+import { recordSpend } from "./spend.ts"
 import { dataFile } from "./paths.ts"
 
 // Tracing state. Session metadata comes from OpenCode's events and chat hooks;
@@ -1558,13 +1559,19 @@ const plugin: PluginWithOptions = async (
                   "claude_accounts.account": account,
                 },
               })
+              const cost = usage ? costUsd(modelId, usage) : undefined
+              if (usage)
+                recordSpend(
+                  { session: sid, model: modelId, usage, cost },
+                  endedAt,
+                )
               for (const p of modelMetrics({
                 model: modelId,
                 agent: agent ?? undefined,
                 lane: lane(sid),
                 status: response.status,
                 usage,
-                cost: usage ? costUsd(modelId, usage) : undefined,
+                cost,
                 seconds: (endedAt - startedAt) / 1000,
                 at: endedAt,
               }))
@@ -1589,7 +1596,7 @@ const plugin: PluginWithOptions = async (
                     model: modelId,
                     session: ocSessionId ?? undefined,
                     usage,
-                    cost: usage ? costUsd(modelId, usage) : undefined,
+                    cost,
                   }),
                   "http.response.status_code": response.status,
                   "claude_accounts.account": account,

@@ -79,7 +79,8 @@ export function modelMetrics(a: {
             ["input", u.input],
             ["output", u.output],
             ["cache_read", u.cacheRead],
-            ["cache_creation", u.cacheWrite + u.cacheWrite1h],
+            ["cache_creation_5m", u.cacheWrite],
+            ["cache_creation_1h", u.cacheWrite1h],
           ] as const
         ).map(([t, n]) =>
           p("gen_ai.client.token.usage", n, { "gen_ai.token.type": t }),

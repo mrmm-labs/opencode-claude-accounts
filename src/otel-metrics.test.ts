@@ -52,7 +52,8 @@ describe("metric points", () => {
         ["input", 100],
         ["output", 20],
         ["cache_read", 300],
-        ["cache_creation", 6],
+        ["cache_creation_5m", 5],
+        ["cache_creation_1h", 1],
       ],
     )
     const dur = p.filter((x) => x.name === "gen_ai.client.operation.duration")
