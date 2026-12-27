@@ -141,7 +141,10 @@ const bucketCounts = (values: number[]): string[] => {
 }
 
 /** The OTLP/JSON body for a batch: one delta data point per metric and attribute set. */
-export function encodeMetrics(points: readonly Point[]): object {
+export function encodeMetrics(
+  points: readonly Point[],
+  { serviceName = "opencode" }: { serviceName?: string } = {},
+): object {
   const groups = new Map<
     string,
     {
@@ -206,7 +209,7 @@ export function encodeMetrics(points: readonly Point[]): object {
       {
         resource: {
           attributes: [
-            { key: "service.name", value: { stringValue: "opencode" } },
+            { key: "service.name", value: { stringValue: serviceName } },
           ],
         },
         scopeMetrics: [

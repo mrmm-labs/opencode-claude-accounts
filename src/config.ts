@@ -1096,6 +1096,13 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
           ? { includeSessionTitle: o.includeSessionTitle }
           : {}),
         ...(lanes ? { lanes } : {}),
+        ...(typeof o.serviceName === "string" &&
+        /^[a-z0-9][a-z0-9-]{0,31}$/.test(o.serviceName)
+          ? { serviceName: o.serviceName }
+          : {}),
+        ...(o.errorText !== undefined
+          ? { errorText: o.errorText === true }
+          : {}),
       }
     }
   }

@@ -86,6 +86,7 @@ import {
   sessionAttrs as spanSessionAttrs,
   newSpanId,
   SessionTracer,
+  spanError,
   toolCallAttrs,
 } from "./otel.ts"
 import {
@@ -846,7 +847,9 @@ const plugin: PluginWithOptions = async (
         ...(call.parentId ? { parentId: call.parentId } : {}),
         start,
         end: Date.now(),
-        ...(failed ? { error: String(failed).slice(0, 120) } : {}),
+        ...(failed
+          ? { error: spanError(failed, getConfig().otel.errorText) }
+          : {}),
         attrs: {
           ...sessionAttrs(input.sessionID),
           ...toolCallAttrs({
