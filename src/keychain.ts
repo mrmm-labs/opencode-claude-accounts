@@ -14,6 +14,11 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { KeychainTimeoutError, timedOutSources } from "./keychain-timeouts.ts"
 import { log } from "./logger.ts"
+import {
+  readTokenCredentials,
+  TOKEN_SOURCE,
+  tokenFileConfigured,
+} from "./token-file.ts"
 
 export interface ClaudeCredentials {
   accessToken: string
@@ -370,6 +375,16 @@ export function buildAccountLabels(
 }
 
 export function readAllClaudeAccounts(): ClaudeAccount[] {
+  if (tokenFileConfigured()) {
+    return [
+      {
+        label: "Claude (token file)",
+        source: TOKEN_SOURCE,
+        credentials: readTokenCredentials(),
+      },
+    ]
+  }
+
   if (process.platform !== "darwin") {
     const configDir =
       process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")
@@ -621,6 +636,7 @@ export function refreshAccount(
   source: string,
   configDir?: string,
 ): ClaudeCredentials | null {
+  if (source === TOKEN_SOURCE) return readTokenCredentials()
   if (source === "file") {
     return readCredentialsFile(configDir)
   }

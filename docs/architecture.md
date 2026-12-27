@@ -113,6 +113,11 @@ row (`bound`/`active`, `ttl-1h`, `ctx-edit`, `auth-401`, `prefill-trim`,
 `ctx-off`, `beta-off`, `rotate`, `spent`, `status`). `/cc-requests` lists recent
 requests and shows each one's path through this diagram.
 
+With `CLAUDE_CODE_OAUTH_TOKEN_FILE` set, `token-file.ts` supplies the only
+account. It is read again at least every 30 seconds and after a 401, never
+renewed, never copied to `auth.json`, and added to the request after the hooks
+of other plugins have run.
+
 Each recovery branch runs at most once per request. The order matters: a
 request refused for prefill and then for context editing is retried with both
 fixes ([ADR 0005](adr/0005-request-body-rewrites.md)).

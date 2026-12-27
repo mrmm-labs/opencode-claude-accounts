@@ -428,6 +428,22 @@ describe("mounted token file", () => {
     })
   }
 
+  it("accepts a CRLF line end and refuses a directory", async () => {
+    const { readTokenCredentials, tokenFileError } =
+      await import("./token-file.ts")
+    put(tokenFile, `${token}\r\n`)
+    assert.equal(readTokenCredentials().accessToken, token)
+    process.env[VARIABLE] = root
+    assert.equal(readTokenCredentials().accessToken, "")
+    assert.match(tokenFileError(), /does not name a file/)
+  })
+
+  it("keeps a token put in the variable itself out of the error", async () => {
+    const { tokenFileError } = await import("./token-file.ts")
+    process.env[VARIABLE] = token
+    assert.ok(!tokenFileError().includes(token))
+  })
+
   it("finds the stored login when the variable is not set", async () => {
     delete process.env[VARIABLE]
     const send = await connect()

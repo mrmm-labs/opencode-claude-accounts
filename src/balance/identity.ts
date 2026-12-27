@@ -30,6 +30,7 @@ import { dirname, join } from "node:path"
 
 import { withFileLock } from "./file-lock.ts"
 import { dataFile } from "../paths.ts"
+import { TOKEN_SOURCE } from "../token-file.ts"
 
 /** The uniquely-identifying pair plus the fields that make it readable. */
 export type AccountIdentity = {
@@ -247,6 +248,8 @@ export async function fetchIdentities(
         result.failed++
         return
       }
+      // A mounted token is only ever sent to the Messages API.
+      if (account.source === TOKEN_SOURCE) return
       // The pair never changes, but plan and subscription do: refetch a row
       // a day old, or one written before those fields were kept.
       const held = cache[account.source]

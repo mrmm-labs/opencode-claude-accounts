@@ -97,6 +97,22 @@ The plugin checks these in order:
 1. macOS Keychain (all `Claude Code-credentials*` entries — multiple accounts are detected automatically)
 2. `~/.claude/.credentials.json` (fallback, works on all platforms; if `CLAUDE_CONFIG_DIR` is set, reads `$CLAUDE_CONFIG_DIR/.credentials.json` instead)
 
+### A token mounted as a file (OpenCode 2)
+
+For a host with no one at it, such as a container, create a long-lived token with `claude setup-token`, put only that token in a file, and name the file:
+
+```bash
+export CLAUDE_CODE_OAUTH_TOKEN_FILE=/run/secrets/claude-token
+```
+
+While the variable is set, that file is the only account. The Keychain, `.credentials.json` and any stored API key are not used. No `opencode auth login` is needed. This works with OpenCode 2 only: OpenCode 1 starts a login plugin only after a login was stored.
+
+- Mount the file read-only and make it readable by the user that runs OpenCode, and by no one else. Anyone who can read the file or the process can use the account.
+- Revoke the token when it is no longer used.
+- The token is never renewed, copied or logged. Replace the file to use a new one: it is picked up within 30 seconds, without a restart.
+- A missing, malformed or refused token fails the request with the reason. There is no fallback to another login.
+- Quota is only known from the first answer on. Door mode does not lend this account.
+
 ## Multiple accounts (macOS)
 
 If you have [multiple Claude Code accounts](https://gist.github.com/KMJ-007/0979814968722051620461ab2aa01bf2) authenticated on macOS, the plugin detects all of them from the Keychain automatically. Each account is labeled by its subscription tier (Claude Pro, Claude Max, etc.).

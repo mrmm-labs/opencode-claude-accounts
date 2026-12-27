@@ -36,6 +36,7 @@ import { type Health, type Member, assess, selectAccount } from "./balancer.ts"
 import { type QuotaCache, readQuotaCache } from "./quota.ts"
 import { readJsonFresh } from "./file-memo.ts"
 import { dataFile } from "../paths.ts"
+import { TOKEN_SOURCE } from "../token-file.ts"
 
 type Binding = { source: string; boundAt: number; lastSeen: number }
 
@@ -391,5 +392,8 @@ export function resolveSessionCredentials(
     })
   }
 
-  return refreshIfNeeded(account) ?? account.credentials
+  const creds = refreshIfNeeded(account)
+  // An unusable token file leaves nothing to send.
+  if (account.source === TOKEN_SOURCE) return creds
+  return creds ?? account.credentials
 }

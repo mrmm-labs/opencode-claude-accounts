@@ -24,6 +24,7 @@ import { acquireRefreshLock } from "./refresh-lock.ts"
 import { KeychainTimeoutError, timedOutSources } from "./keychain-timeouts.ts"
 import { log } from "./logger.ts"
 import { dataFile } from "./paths.ts"
+import { TOKEN_SOURCE, tokenFileConfigured } from "./token-file.ts"
 
 export type { ClaudeAccount } from "./keychain.ts"
 export type { ClaudeCredentials } from "./keychain.ts"
@@ -318,6 +319,8 @@ function syncToPath(authPath: string, creds: ClaudeCredentials): void {
 }
 
 export function syncAuthJson(creds: ClaudeCredentials): void {
+  // A mounted token stays in its file.
+  if (tokenFileConfigured()) return
   for (const authPath of getAuthJsonPaths()) {
     try {
       syncToPath(authPath, creds)
@@ -624,6 +627,11 @@ export function renewAccount(
   thresholdMs = 60_000,
   refresh: (refreshToken: string) => ClaudeCredentials | null = refreshViaOAuth,
 ): ClaudeCredentials | "busy" | null {
+  // Never renewed.
+  if (target.source === TOKEN_SOURCE) {
+    return target.credentials.accessToken ? target.credentials : null
+  }
+
   const held = target.credentials
   const fresh = (c: ClaudeCredentials): boolean =>
     Number.isFinite(thresholdMs)
@@ -693,12 +701,14 @@ export function refreshIfNeeded(
   // ~2x/min under load. macOS keychain sources stay on the in-memory path;
   // their state is mutated only by our own writeBackCredentials, so no
   // external-update vector exists for them.
-  if (target.source === "file") {
+  if (target.source === "file" || target.source === TOKEN_SOURCE) {
     const onDisk = refreshAccount(target.source)
     if (onDisk) target.credentials = onDisk
   }
 
   const creds = target.credentials
+  // Nothing renews or replaces a mounted token.
+  if (target.source === TOKEN_SOURCE) return creds.accessToken ? creds : null
   if (creds.expiresAt > Date.now() + thresholdMs) return creds
 
   // A borrowed token stands in while the account's own refresh keeps failing,
@@ -960,6 +970,10 @@ export function reloadCredentialsFromSource(): ClaudeCredentials | null {
       reason: "read_error",
     })
     return null
+  }
+  // A removed or spoiled token file takes the old token with it.
+  if (account.source === TOKEN_SOURCE && reloaded) {
+    account.credentials = reloaded
   }
   const now = Date.now()
   if (

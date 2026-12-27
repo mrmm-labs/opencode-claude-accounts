@@ -156,6 +156,7 @@ export type {
   ResponseHook,
 } from "./hooks.ts"
 import { isPrefillError, stripTrailingAssistant } from "./prefill.ts"
+import { tokenFileConfigured, tokenFileError } from "./token-file.ts"
 export {
   stripToolPrefix,
   SYSTEM_IDENTITY,
@@ -501,7 +502,9 @@ const plugin: PluginWithOptions = async (
       syncAuthJson(initialCreds)
     } else {
       console.warn(
-        "opencode-claude-auth: Claude credentials are expired and could not be refreshed. Run `claude` to re-authenticate.",
+        tokenFileConfigured()
+          ? `opencode-claude-auth: ${tokenFileError()}`
+          : "opencode-claude-auth: Claude credentials are expired and could not be refreshed. Run `claude` to re-authenticate.",
       )
     }
 
@@ -679,7 +682,9 @@ const plugin: PluginWithOptions = async (
           if (!proactiveRefreshWarned) {
             proactiveRefreshWarned = true
             console.warn(
-              `opencode-claude-auth: Proactive token refresh failed for ${account?.label ?? account?.source ?? "the active account"}. Run \`claude\` to re-authenticate.`,
+              tokenFileConfigured()
+                ? `opencode-claude-auth: ${tokenFileError()}`
+                : `opencode-claude-auth: Proactive token refresh failed for ${account?.label ?? account?.source ?? "the active account"}. Run \`claude\` to re-authenticate.`,
             )
           }
         }
@@ -921,7 +926,8 @@ const plugin: PluginWithOptions = async (
       async loader(getAuth, provider) {
         const auth = await getAuth()
         log("auth_loader_called", { authType: auth.type })
-        if (auth.type !== "oauth") {
+        // A mounted token also wins over an API key stored in OpenCode.
+        if (auth.type !== "oauth" && !tokenFileConfigured()) {
           log("auth_loader_skipped", {
             authType: auth.type,
             reason: "auth type is not oauth",
@@ -994,7 +1000,9 @@ const plugin: PluginWithOptions = async (
             if (!latest) {
               log("fetch_no_credentials", { modelId: "unknown" })
               throw new Error(
-                "Claude Code credentials are unavailable or expired. Run `claude` to refresh them.",
+                tokenFileConfigured()
+                  ? tokenFileError()
+                  : "Claude Code credentials are unavailable or expired. Run `claude` to refresh them.",
               )
             }
 
@@ -1158,11 +1166,26 @@ const plugin: PluginWithOptions = async (
               body: BodyInit | null | undefined
               headers: Headers
             } = { body, headers }
+            // A mounted token is added on the way out, on copies of the headers,
+            // so no hook can read or replace it.
+            const mounted = tokenFileConfigured()
+            let authorization = ""
+            const wire = (outgoing: Headers): Headers => {
+              if (!mounted) return outgoing
+              const copy = new Headers(outgoing)
+              copy.set("authorization", authorization)
+              copy.delete("x-api-key")
+              return copy
+            }
             const send = async (
               sendBody: BodyInit | null | undefined,
               sendHeaders: Headers,
             ): Promise<Response> => {
               let out = sendBody
+              if (mounted) {
+                authorization = sendHeaders.get("authorization") ?? ""
+                sendHeaders.delete("authorization")
+              }
               if (hookable && typeof sendBody === "string") {
                 out = await runBefore(
                   sendBody,
@@ -1174,7 +1197,7 @@ const plugin: PluginWithOptions = async (
               return fetchWithRetry(requestUrl, {
                 ...requestInit,
                 body: out,
-                headers: sendHeaders,
+                headers: wire(sendHeaders),
               })
             }
 
@@ -1454,7 +1477,7 @@ const plugin: PluginWithOptions = async (
                   fetchWithRetry(requestUrl, {
                     ...requestInit,
                     body: resendBody,
-                    headers: resendHeaders,
+                    headers: wire(resendHeaders),
                   }),
                 hookStats,
               )
@@ -1462,6 +1485,25 @@ const plugin: PluginWithOptions = async (
                 response = hooked
                 preserveResponseUnchanged = false
               }
+            }
+
+            // Say what to do about a refused mounted token: nothing renews it.
+            if (mounted && response.status === 401) {
+              const headers = new Headers(response.headers)
+              headers.set("content-type", "application/json")
+              headers.delete("content-length")
+              headers.delete("content-encoding")
+              response = new Response(
+                JSON.stringify({
+                  type: "error",
+                  error: {
+                    type: "authentication_error",
+                    message: tokenFileError(),
+                  },
+                }),
+                { status: 401, headers },
+              )
+              preserveResponseUnchanged = false
             }
 
             if (response.status !== 429) clearSpentSince()
@@ -1722,7 +1764,8 @@ const plugin: PluginWithOptions = async (
           },
         }
       },
-      methods: [
+      // OpenCode stores what a connect dialog returns.
+      methods: tokenFileConfigured() ? [] : [
         {
           type: "oauth",
           label: "Switch Claude Code account",
