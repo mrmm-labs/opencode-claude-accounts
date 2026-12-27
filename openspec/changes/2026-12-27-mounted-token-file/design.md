@@ -20,7 +20,7 @@ A login can leave the plugin, or be replaced, in six ways today. Each needs a st
 3. **The account exists even when the file is bad.** It then has no token and counts as `unusable`. So the plugin keeps the provider, answers with the reason, and works again once the file is right.
 4. **A read failure drops the last token.** The list normally keeps old accounts after an empty read, because a Keychain can be slow. A removed token file means the operator took the token away.
 5. **The file is read again at most every 30 seconds, and at once after a 401.** This is the cache time credentials already have, but today only the source `file` is read again when it ends, and a failed reload keeps the old token on the account. For `token-file` both change: always read again, and clear the token on failure. A 401 with a changed file is retried once; with the same token it is not.
-6. **The expiry is unknown.** Internally it is a far date. That alone does not stop a renewal: a 401 forces one whatever the date, and it ends in the `claude` CLI or another account. So `refreshIfNeeded` and `renewAccount` return early for `token-file`, with the token from the file or, when there is none, with nothing. Screens and tools show `unknown`, never that date.
+6. **The expiry is unknown.** Internally it is a far date. That alone does not stop a renewal: a 401 forces one whatever the date, and it ends in the `claude` CLI or another account. So `refreshIfNeeded` and `renewAccount` return early for `token-file`, with the token from the file or, when there is none, with nothing. No screen or tool shows an expiry today.
 7. **OpenCode 2 gets the provider marked `enabled` in the plugin's provider transform.** OpenCode 2.6.6 then offers its models without a stored login (`activation` in its `provider.ts`), so no entry is needed.
 8. **Quota comes only from response headers.** Whether this kind of token may read the usage and profile endpoints is not known, so the plugin does not ask them.
 
@@ -28,4 +28,4 @@ A login can leave the plugin, or be replaced, in six ways today. Each needs a st
 
 - **Anyone who can read the file or the process can use the account until the token is revoked.** The plugin can't lower this. The README says: mount read-only, readable by that user only, revoke when unused.
 - **Quota is unknown until the first answer.** With one account there is nothing to choose, so only the display is affected.
-- **Decision 7 is read from the source, not run.** Task 1.3 proves it first. If it fails, stop and change this design; do not store the token to get past it.
+- **Decision 7 depends on OpenCode.** It was run with 2.6.6: without a stored login the models are offered and a request arrives. A later version could change that; the answer is then a new design, not a stored token.

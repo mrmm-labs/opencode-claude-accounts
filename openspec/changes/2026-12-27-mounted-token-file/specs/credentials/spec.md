@@ -81,11 +81,6 @@ When the token cannot be used, the plugin SHALL fail the request with an error t
 - **WHEN** Anthropic refuses the token with a 401 and the file has not changed
 - **THEN** the plugin reports that the token is expired or revoked and must be replaced
 
-#### Scenario: Expiry display
-
-- **WHEN** a screen or tool shows the expiry of a mounted token
-- **THEN** it shows `unknown`
-
 ## MODIFIED Requirements
 
 ### Requirement: Credential sources
