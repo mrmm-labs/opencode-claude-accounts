@@ -97,7 +97,10 @@ type Sent = {
 let sent: Sent[] = []
 let answer: (request: Sent) => number = () => 200
 const realFetch = globalThis.fetch
-globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+globalThis.fetch = (async (
+  input: string | URL | Request,
+  init?: RequestInit,
+) => {
   const headers = new Headers(
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
   )
@@ -410,10 +413,7 @@ describe("mounted token file", () => {
   ]
   // Root reads a file whatever its mode says.
   if (process.getuid?.() !== 0) {
-    unusable.push([
-      "the file is unreadable",
-      () => chmodSync(tokenFile, 0o000),
-    ])
+    unusable.push(["the file is unreadable", () => chmodSync(tokenFile, 0o000)])
   }
 
   for (const [name, spoil] of unusable) {

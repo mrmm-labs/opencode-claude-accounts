@@ -4,14 +4,14 @@ Every path to a login goes through `readAllClaudeAccounts` and `refreshAccount` 
 
 A login can leave the plugin, or be replaced, in six ways today. Each needs a stop in this mode:
 
-| Way out | Where | Stop |
-| --- | --- | --- |
-| Copied to `auth.json` | `syncAuthJson` | does nothing |
-| Handed to OpenCode to store | connect dialog in `src/index.ts`, `src/v2.ts` | not offered |
-| Written back after renewal | `renewAccount`, `writeBackCredentials` | never renewed, never written |
-| Replaced by the `claude` CLI or another account | fallbacks in `refreshIfNeeded` | not reached |
-| Provider left to OpenCode's own login or API key | `return {}` in `src/index.ts`: at start-up without accounts, and in the auth loader when an API key is stored | plugin keeps the provider in both places and answers with the error |
-| Shown to, or replaced by, other plugins' request and response hooks | `send` and `runResponse` in `src/index.ts` | hooks get the headers without `authorization`; the plugin sets it just before sending, also on a resend |
+| Way out                                                             | Where                                                                                                         | Stop                                                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Copied to `auth.json`                                               | `syncAuthJson`                                                                                                | does nothing                                                                                            |
+| Handed to OpenCode to store                                         | connect dialog in `src/index.ts`, `src/v2.ts`                                                                 | not offered                                                                                             |
+| Written back after renewal                                          | `renewAccount`, `writeBackCredentials`                                                                        | never renewed, never written                                                                            |
+| Replaced by the `claude` CLI or another account                     | fallbacks in `refreshIfNeeded`                                                                                | not reached                                                                                             |
+| Provider left to OpenCode's own login or API key                    | `return {}` in `src/index.ts`: at start-up without accounts, and in the auth loader when an API key is stored | plugin keeps the provider in both places and answers with the error                                     |
+| Shown to, or replaced by, other plugins' request and response hooks | `send` and `runResponse` in `src/index.ts`                                                                    | hooks get the headers without `authorization`; the plugin sets it just before sending, also on a resend |
 
 ## Decisions
 

@@ -30,7 +30,9 @@ function read(): { token: string } | { reason: string } {
     raw = readFileSync(path, "utf-8")
   } catch (err) {
     const missing = (err as { code?: string }).code === "ENOENT"
-    return { reason: missing ? "the file is missing" : "the file is unreadable" }
+    return {
+      reason: missing ? "the file is missing" : "the file is unreadable",
+    }
   }
   const token = raw.replace(/[\r\n]+$/, "")
   if (!token) return { reason: "the file is empty" }
