@@ -34,6 +34,7 @@ function fakeContext() {
       },
     },
     session: {
+      get: async () => ({}),
       hook: async (name: string, cb: Callback) => {
         sessionHooks.set(name, [...(sessionHooks.get(name) ?? []), cb])
         return registration
@@ -124,7 +125,9 @@ describe("v2 adapter", () => {
   it("routes the anthropic provider through the V1 fetch and adapts its hooks", async () => {
     const seen: Array<{ url: string; body: unknown; session: string | null }> =
       []
+    const events: unknown[] = []
     const v1 = async () => ({
+      event: async ({ event }: { event: unknown }) => void events.push(event),
       "chat.headers": async (
         input: { sessionID: string },
         output: { headers: Record<string, string> },
@@ -160,6 +163,17 @@ describe("v2 adapter", () => {
     const { ctx, providerEdits, sessionHooks, tools } = fakeContext()
     const cleanup = await setup(ctx as never, v1 as never)
     try {
+      // A compaction reaches the V1 event hook once.
+      for (const hook of sessionHooks.get("compaction") ?? [])
+        await hook({
+          sessionID: "ses_1",
+          model: { providerID: "anthropic", id: "claude-x" },
+          system: [],
+        })
+      assert.deepEqual(events, [
+        { type: "session.compacted", properties: { sessionID: "ses_1" } },
+      ])
+
       // The provider's baseURL now points at the loopback proxy.
       const draft: {
         settings?: Record<string, unknown>

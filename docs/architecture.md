@@ -44,6 +44,7 @@ flowchart LR
 | -------------------------------------------------------------------- | ---------- | -------- | ---------------------------------------------------------------- |
 | `claude-auth/quota.json`                                             | server     | both     | latest 5h / weekly utilisation and reset per account id          |
 | `claude-auth/usage.jsonl`                                            | server     | both     | one row per request: account, session, tokens, cache use         |
+| `claude-auth/spend/<day>.jsonl`                                      | server     | -        | tokens and list-price cost per request, seven days               |
 | `claude-auth/samples.jsonl`                                          | server     | TUI      | a week of utilisation samples, for the pace forecast             |
 | `claude-auth/identities.json`                                        | both       | both     | account and org per Keychain entry (owner-only)                  |
 | `claude-auth/selection.txt`                                          | both       | both     | the current selection: an account, a preset, or auto             |

@@ -3,7 +3,9 @@ import { describe, it } from "node:test"
 
 import { Exporter } from "./otel.ts"
 import {
+  compactionMetric,
   encodeMetrics,
+  laneOf,
   METRICS,
   modelMetrics,
   toolMetric,
@@ -37,6 +39,7 @@ const points = (): Point[] => [
   }),
   toolMetric({ tool: "github_list_issues", ok: true, at: 3000 }),
   toolMetric({ tool: "bash", ok: false, at: 3000 }),
+  compactionMetric({ agent: "build", lane: "alpha", at: 4000 }),
 ]
 
 describe("metric points", () => {
@@ -49,7 +52,8 @@ describe("metric points", () => {
         ["input", 100],
         ["output", 20],
         ["cache_read", 300],
-        ["cache_creation", 6],
+        ["cache_creation_5m", 5],
+        ["cache_creation_1h", 1],
       ],
     )
     const dur = p.filter((x) => x.name === "gen_ai.client.operation.duration")
@@ -64,6 +68,25 @@ describe("metric points", () => {
         ["bash", "error"],
       ],
     )
+  })
+
+  it("carry the lane of the root session, by configured names only", () => {
+    const lanes = { ses_root: "alpha" }
+    assert.equal(laneOf("ses_root", lanes), "alpha")
+    assert.equal(laneOf("ses_unknown", lanes), "other")
+    assert.equal(laneOf("constructor", lanes), "other")
+    assert.equal(laneOf(undefined, lanes), "other")
+    assert.equal(laneOf("ses_root", undefined), undefined)
+    const p = modelMetrics({
+      model: "m",
+      lane: "alpha",
+      status: 200,
+      usage,
+      cost: 1,
+      seconds: 1,
+      at: 1,
+    })
+    assert.ok(p.every((x) => x.attrs["opencode.lane"] === "alpha"))
   })
 
   it("never carry an unbounded attribute (cardinality guard)", () => {

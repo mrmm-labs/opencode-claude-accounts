@@ -20,6 +20,8 @@ export type OtelConfig = {
   headersFile?: string
   /** Put the session title (derived from the first prompt) on spans. Off by default. */
   includeSessionTitle?: boolean
+  /** Root session id to lane name: puts `opencode.lane` on metrics, "other" for a session not listed. */
+  lanes?: Record<string, string>
 }
 
 /**

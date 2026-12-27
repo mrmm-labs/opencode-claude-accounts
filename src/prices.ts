@@ -1,7 +1,14 @@
 /**
  * Anthropic list prices, USD per million tokens. The one table the telemetry
  * cost, cache statistics, advice and capacity prior all read.
+ * `scripts/check-prices.ts` compares it with the source every day in CI.
  */
+export const PRICES_SOURCE =
+  "https://platform.claude.com/docs/en/about-claude/pricing.md"
+
+/** The day the table was last compared by hand with the source; names the table in spend records. */
+export const PRICES_VERSION = "2026-12-27"
+
 export type Price = {
   input: number
   output: number

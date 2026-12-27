@@ -21,6 +21,7 @@ export const METRICS = [
   "gen_ai.client.operation.duration",
   "agent.cost.usd",
   "opencode.tool.calls",
+  "opencode.compactions",
 ] as const
 
 const KIND: Record<Point["name"], { unit: string; histogram?: true }> = {
@@ -28,12 +29,26 @@ const KIND: Record<Point["name"], { unit: string; histogram?: true }> = {
   "gen_ai.client.operation.duration": { unit: "s", histogram: true },
   "agent.cost.usd": { unit: "USD" },
   "opencode.tool.calls": { unit: "{call}" },
+  "opencode.compactions": { unit: "{compaction}" },
+}
+
+/**
+ * The lane of a session family, from `otel.lanes` by root session id. Only names from the config become a
+ * label, so the number of series stays bounded; nothing configured means no label at all.
+ */
+export function laneOf(
+  root: string | undefined,
+  lanes: Record<string, string> | undefined,
+): string | undefined {
+  if (!lanes) return undefined
+  return (root && Object.hasOwn(lanes, root) && lanes[root]) || "other"
 }
 
 /** The points of one model request. */
 export function modelMetrics(a: {
   model: string
   agent?: string
+  lane?: string
   status: number
   usage: UsageTokens | null
   cost?: number
@@ -45,6 +60,7 @@ export function modelMetrics(a: {
     "gen_ai.provider.name": "anthropic",
     "gen_ai.request.model": a.model,
     "opencode.agent": a.agent,
+    "opencode.lane": a.lane,
   }
   const p = (name: Point["name"], value: number, extra = {}): Point => ({
     name,
@@ -63,7 +79,8 @@ export function modelMetrics(a: {
             ["input", u.input],
             ["output", u.output],
             ["cache_read", u.cacheRead],
-            ["cache_creation", u.cacheWrite + u.cacheWrite1h],
+            ["cache_creation_5m", u.cacheWrite],
+            ["cache_creation_1h", u.cacheWrite1h],
           ] as const
         ).map(([t, n]) =>
           p("gen_ai.client.token.usage", n, { "gen_ai.token.type": t }),
@@ -88,6 +105,20 @@ export function toolMetric(a: {
       "gen_ai.tool.name": server ? `mcp/${server}` : a.tool,
       outcome: a.ok ? "ok" : "error",
     },
+  }
+}
+
+/** One context summary started, also one written in the background. */
+export function compactionMetric(a: {
+  agent?: string
+  lane?: string
+  at: number
+}): Point {
+  return {
+    name: "opencode.compactions",
+    value: 1,
+    at: a.at,
+    attrs: { "opencode.agent": a.agent, "opencode.lane": a.lane },
   }
 }
 

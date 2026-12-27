@@ -1349,15 +1349,26 @@ The same endpoint also receives OTLP metrics (`/v1/metrics`, delta temporality, 
 every 10 s, spooled to `otel-metrics-spool.jsonl` when the collector is down):
 
 - `gen_ai.client.token.usage` (`{token}`, sum) by `gen_ai.token.type`: `input`,
-  `output`, `cache_read`, `cache_creation`.
+  `output`, `cache_read`, `cache_creation_5m`, `cache_creation_1h` (a 1-hour write costs
+  2x input, a 5-minute write 1.25x).
 - `gen_ai.client.operation.duration` (`s`, histogram), with `error.type` (the HTTP
   status) on a failed request.
 - `agent.cost.usd` (`USD`, sum): list-price cost, for models with a list price.
 - `opencode.tool.calls` (`{call}`, sum) by `gen_ai.tool.name` (an MCP tool as
   `mcp/<server>`) and `outcome` (`ok`/`error`).
+- `opencode.compactions` (`{compaction}`, sum): context summaries started, also those
+  written in the background.
 
 Model metrics carry `gen_ai.request.model`, `gen_ai.provider.name`,
-`gen_ai.operation.name` and `opencode.agent` only. No metric carries a session,
+`gen_ai.operation.name`, `opencode.agent` and `opencode.lane` only. The lane is there when
+`otel.lanes` maps root session ids to short names (at most 30, `a-z0-9-`), for example
+`"lanes": { "ses_abc": "docs" }`; subagents count for their root session, and a session not
+listed is `other`. The same numbers go to
+`~/.local/share/opencode/claude-auth/spend/<day>.jsonl` (UTC days, seven kept, at most
+32 MB each): one line per request with time, session, model, tokens by type, cost and the
+version of the price table, to check a dashboard against. Prices come from
+[Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing); CI
+compares them every day. No metric carries a session,
 conversation or call id, a title or any text: a test fails if one does.
 
 A session and its subagents share one trace, keyed on the root session id.

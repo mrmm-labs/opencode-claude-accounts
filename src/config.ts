@@ -296,6 +296,22 @@ export function parseAccountNames(
   return out
 }
 
+const MAX_LANES = 30
+
+/** `otel.lanes`: short names only, and at most 30 of them, because each one is a metric label value. */
+function parseLanes(v: unknown): Record<string, string> | undefined {
+  const all = parseAccountNames(v)
+  if (!all) return undefined
+  const names = new Set<string>()
+  return Object.fromEntries(
+    Object.entries(all).filter(([, name]) => {
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) return false
+      if (names.size < MAX_LANES) names.add(name)
+      return names.has(name)
+    }),
+  )
+}
+
 /**
  * A map of account reference to positive weight. Non-numeric, zero and negative
  * entries are dropped rather than rejecting the whole map: one bad weight
@@ -1069,6 +1085,7 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
     const o = r.otel as Record<string, unknown>
     if (typeof o.endpoint === "string") {
       const headers = parseAccountNames(o.headers)
+      const lanes = parseLanes(o.lanes)
       out.otel = {
         endpoint: o.endpoint,
         ...(headers ? { headers } : {}),
@@ -1078,6 +1095,7 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
         ...(typeof o.includeSessionTitle === "boolean"
           ? { includeSessionTitle: o.includeSessionTitle }
           : {}),
+        ...(lanes ? { lanes } : {}),
       }
     }
   }
