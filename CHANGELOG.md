@@ -36,6 +36,13 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.5.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.4.0...v5.5.0) (2026-12-27)
+
+
+### Features
+
+* record spend per request, check prices against the source, count compactions ([#74](https://github.com/mrmm-labs/opencode-claude-accounts/issues/74)) ([7fe3d18](https://github.com/mrmm-labs/opencode-claude-accounts/commit/7fe3d1895b485ee2f6786dcfe87adf10b640ebc2))
+
 ## [5.4.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.3.0...v5.4.0) (2026-12-26)
 
 
