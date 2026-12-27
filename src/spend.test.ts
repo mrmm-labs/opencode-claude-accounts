@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import {
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   truncateSync,
   writeFileSync,
 } from "node:fs"
@@ -68,6 +71,43 @@ describe("recordSpend", () => {
       points.find((p) => p.name === "agent.cost.usd")?.value,
       row.cost_usd,
     )
+  })
+
+  it("lets only the owner read the folder and the file", () => {
+    const spend = join(dir, "spend")
+    recordSpend({ model, usage, cost: 1 }, AT, spend)
+    assert.equal(statSync(spend).mode & 0o777, 0o700)
+    assert.equal(statSync(join(spend, "2026-12-27.jsonl")).mode & 0o777, 0o600)
+  })
+
+  it("loses and mixes no line when several processes write at once", async () => {
+    const script = `
+      import { recordSpend } from ${JSON.stringify(new URL("./spend.ts", import.meta.url).href)}
+      for (let i = 0; i < 300; i++)
+        recordSpend(
+          { session: process.pid + "-" + i, model: "m", usage: ${JSON.stringify(usage)}, cost: 1 },
+          ${AT},
+          ${JSON.stringify(dir)},
+        )
+    `
+    const codes = await Promise.all(
+      [1, 2, 3, 4].map(async () => {
+        const child = spawn(
+          process.execPath,
+          ["--experimental-strip-types", "--input-type=module", "-e", script],
+          { stdio: "ignore" },
+        )
+        const [code] = (await once(child, "exit")) as [number | null]
+        return code
+      }),
+    )
+    assert.deepEqual(codes, [0, 0, 0, 0])
+    const sessions = readFileSync(join(dir, "2026-12-27.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => (JSON.parse(line) as { session: string }).session)
+    assert.equal(new Set(sessions).size, 1200)
+    assert.equal(sessions.length, 1200)
   })
 
   it("keeps seven days and touches no other file", () => {

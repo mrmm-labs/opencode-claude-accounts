@@ -48,7 +48,7 @@ export function recordSpend(
     const path = join(dir, dayFile(at))
     const size = statSync(path, { throwIfNoEntry: false })?.size
     if (size === undefined) {
-      mkdirSync(dir, { recursive: true })
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
       prune(dir, at)
     } else if (size > MAX_DAY_BYTES) return
     const row = {
