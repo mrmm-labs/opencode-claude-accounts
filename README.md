@@ -1355,9 +1355,14 @@ every 10 s, spooled to `otel-metrics-spool.jsonl` when the collector is down):
 - `agent.cost.usd` (`USD`, sum): list-price cost, for models with a list price.
 - `opencode.tool.calls` (`{call}`, sum) by `gen_ai.tool.name` (an MCP tool as
   `mcp/<server>`) and `outcome` (`ok`/`error`).
+- `opencode.compactions` (`{compaction}`, sum): context summaries started, also those
+  written in the background.
 
 Model metrics carry `gen_ai.request.model`, `gen_ai.provider.name`,
-`gen_ai.operation.name` and `opencode.agent` only. No metric carries a session,
+`gen_ai.operation.name`, `opencode.agent` and `opencode.lane` only. The lane is there when
+`otel.lanes` maps root session ids to short names (at most 30, `a-z0-9-`), for example
+`"lanes": { "ses_abc": "docs" }`; subagents count for their root session, and a session not
+listed is `other`. No metric carries a session,
 conversation or call id, a title or any text: a test fails if one does.
 
 A session and its subagents share one trace, keyed on the root session id.

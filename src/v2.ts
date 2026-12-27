@@ -356,6 +356,22 @@ export async function setup(ctx: Context, v1: V1Plugin) {
     })
   }
 
+  if (onEvent) {
+    // V1 sends this event itself; V2 has a hook that runs for each summary it asks a model for.
+    await ctx.session.hook(
+      "compaction",
+      async (event) => {
+        await onEvent({
+          event: {
+            type: "session.compacted",
+            properties: { sessionID: event.sessionID },
+          },
+        } as never)
+      },
+      { providerID: PROVIDER_ID },
+    )
+  }
+
   const systemTransform = hooks["experimental.chat.system.transform"]
   if (systemTransform) {
     // V1 ran this for every model request, so register every request kind.

@@ -17,6 +17,27 @@ const file = (name: string, body: string, mode: number): string => {
   return p
 }
 
+describe("otel.lanes", () => {
+  const lanes = (v: unknown) =>
+    sanitize({ otel: { endpoint: "http://h", lanes: v } }).otel?.lanes
+
+  it("keeps short names and drops what would make a bad label", () => {
+    assert.deepEqual(lanes({ ses_a: "docs", ses_b: "Not A Name", ses_c: 1 }), {
+      ses_a: "docs",
+    })
+    assert.equal(lanes(undefined), undefined)
+  })
+
+  it("keeps at most 30 names, and every session of a kept name", () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [`ses_${i}`, `lane-${i}`]),
+    )
+    const kept = lanes({ ...many, ses_again: "lane-0" }) ?? {}
+    assert.equal(new Set(Object.values(kept)).size, 30)
+    assert.equal(kept.ses_again, "lane-0")
+  })
+})
+
 describe("otel.headersFile", () => {
   it("is kept by the config parser", () => {
     assert.deepEqual(

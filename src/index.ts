@@ -90,6 +90,8 @@ import {
 } from "./otel.ts"
 import {
   encodeMetrics,
+  compactionMetric,
+  laneOf,
   modelMetrics,
   toolMetric,
   type Point,
@@ -110,6 +112,8 @@ const metrics = new Exporter<Point>(
 )
 const tracer = new SessionTracer()
 const meta = (id: string) => tracer.info(id)
+const lane = (id: string | undefined) =>
+  laneOf(id ? tracer.root(id) : undefined, getConfig().otel.lanes)
 const sessionAttrs = (id: string | undefined) =>
   spanSessionAttrs(
     id ? tracer.meta.get(id) : undefined,
@@ -793,7 +797,18 @@ const plugin: PluginWithOptions = async (
     event: async ({ event }) => {
       const e = event as {
         type?: string
-        properties?: { info?: Record<string, unknown> }
+        properties?: { info?: Record<string, unknown>; sessionID?: unknown }
+      }
+      const compacted = e.properties?.sessionID
+      if (e.type === "session.compacted" && typeof compacted === "string") {
+        metrics.add(
+          compactionMetric({
+            agent: tracer.meta.get(compacted)?.agent,
+            lane: lane(compacted),
+            at: Date.now(),
+          }),
+        )
+        return
       }
       const info = e.properties?.info
       if (!e.type?.startsWith("session.") || typeof info?.id !== "string")
@@ -1546,6 +1561,7 @@ const plugin: PluginWithOptions = async (
               for (const p of modelMetrics({
                 model: modelId,
                 agent: agent ?? undefined,
+                lane: lane(sid),
                 status: response.status,
                 usage,
                 cost: usage ? costUsd(modelId, usage) : undefined,
