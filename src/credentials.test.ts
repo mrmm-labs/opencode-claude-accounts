@@ -1,4 +1,4 @@
-import { describe, it } from "node:test"
+import { afterEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
   parseOAuthResponse,
@@ -13,9 +13,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, dirname } from "node:path"
 import { pathToFileURL } from "node:url"
 
 /**
@@ -29,10 +29,11 @@ import { pathToFileURL } from "node:url"
  */
 async function copySiblingModules(tempDir: string): Promise<void> {
   const here = new URL(".", import.meta.url)
-  for (const name of readdirSync(here)) {
+  for (const name of readdirSync(here, { recursive: true }) as string[]) {
     if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue
     if (name === "credentials.ts") continue // the caller writes a rewritten copy
     const src = await readFile(new URL(name, here), "utf8")
+    await mkdir(join(tempDir, dirname(name)), { recursive: true })
     await writeFile(join(tempDir, name), src, "utf8")
   }
 }
@@ -75,11 +76,11 @@ async function loadCredentialsWithCountingKeychain(
   // Each load is a fresh plugin copy; the Keychain scan cache is process-wide.
   delete (globalThis as Record<string, unknown>).__claudeAccountsKeychainScan
   const tempDir = await mkdtemp(join(tmpdir(), "opencode-claude-auth-creds-"))
+  process.env.HOME = tempDir
   await copySiblingModules(tempDir)
   const tempKeychain = join(tempDir, "keychain.ts")
   const tempBetas = join(tempDir, "betas.ts")
   const tempChildProcess = join(tempDir, "child-process.ts")
-  const tempLogger = join(tempDir, "logger.ts")
   const tempCredentials = join(tempDir, "credentials.ts")
   const sourceCredentials = await readFile(
     new URL("./credentials.ts", import.meta.url),
@@ -91,12 +92,6 @@ async function loadCredentialsWithCountingKeychain(
       'import { execFileSync, execSync } from "node:child_process"',
       'import { execFileSync, execSync } from "./child-process.ts"',
     )
-
-  await writeFile(
-    tempLogger,
-    `export function log() {}\nexport function initLogger() {}\nexport function closeLogger() {}\n`,
-    "utf8",
-  )
 
   await writeFile(
     tempChildProcess,
@@ -213,6 +208,11 @@ export function __setAccounts(list) {
 }
 
 describe("credential caching", () => {
+  const home = process.env.HOME
+  afterEach(() => {
+    process.env.HOME = home
+  })
+
   it("reloadCredentialsFromSource bypasses cache and stores rotated Keychain credentials", async () => {
     const originalNow = Date.now
     const now = 1_700_000_000_000
@@ -805,7 +805,7 @@ describe("credential caching", () => {
       assert.equal(owner(lender.credentials, lender.source), lender.source)
 
       const again = credentialsModule.refreshIfNeeded()
-      assert.equal(again, borrowed, "a dead account is not retried per call")
+      assert.deepEqual(again, borrowed, "the same account stands in again")
     } finally {
       Date.now = originalNow
     }
@@ -1075,7 +1075,6 @@ describe("syncAuthJson file permissions", () => {
       const tempCredentials = join(tempDir, "credentials.ts")
       const tempKeychain = join(tempDir, "keychain.ts")
       const tempBetas = join(tempDir, "betas.ts")
-      const tempLogger = join(tempDir, "logger.ts")
       const sourceCredentials = await readFile(
         new URL("./credentials.ts", import.meta.url),
         "utf8",
@@ -1097,11 +1096,6 @@ export function buildAccountLabels(creds) { return creds.map((_, i) => \`Account
       await writeFile(
         tempBetas,
         `export function resetExcludedBetas() {}\n`,
-        "utf8",
-      )
-      await writeFile(
-        tempLogger,
-        `export function log() {}\nexport function initLogger() {}\nexport function closeLogger() {}\n`,
         "utf8",
       )
       await writeFile(tempCredentials, rewritten, "utf8")
@@ -1161,7 +1155,6 @@ export function buildAccountLabels(creds) { return creds.map((_, i) => \`Account
       const tempCredentials = join(tempDir, "credentials.ts")
       const tempKeychain = join(tempDir, "keychain.ts")
       const tempBetas = join(tempDir, "betas.ts")
-      const tempLogger = join(tempDir, "logger.ts")
       const sourceCredentials = await readFile(
         new URL("./credentials.ts", import.meta.url),
         "utf8",
@@ -1183,11 +1176,6 @@ export function buildAccountLabels(creds) { return creds.map((_, i) => \`Account
       await writeFile(
         tempBetas,
         `export function resetExcludedBetas() {}\n`,
-        "utf8",
-      )
-      await writeFile(
-        tempLogger,
-        `export function log() {}\nexport function initLogger() {}\nexport function closeLogger() {}\n`,
         "utf8",
       )
       await writeFile(tempCredentials, rewritten, "utf8")

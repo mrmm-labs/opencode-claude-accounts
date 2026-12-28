@@ -80,6 +80,66 @@ export function pinOf(persisted: string | null): string | null {
     : null
 }
 
+export type ReplacementView = { useCredits?: false; allowReserve?: boolean }
+
+/**
+ * The account the balancer lets stand in for the unusable ones, or null. A pin
+ * to one of them is dead, so the config decides; a spent account is never it.
+ */
+export function replacementFor(
+  unusable: ReadonlySet<string>,
+  view: ReplacementView,
+  previous?: string,
+): string | null {
+  const accounts = listAccounts()
+  const stored = loadPersistedAccountSource()
+  const pin = pinOf(stored)
+  const { cfg } = resolveActiveConfig(
+    getConfig(),
+    pin && unusable.has(pin) ? null : liveSelection(stored, accounts),
+  )
+  const decision = selectAccount(
+    accounts.map((a) => ({
+      source: a.source,
+      label: a.label,
+      credential: unusable.has(a.source)
+        ? ("unusable" as const)
+        : credentialState(a),
+    })),
+    readQuotaCache(),
+    view.useCredits === false ? { ...cfg, useCredits: false } : cfg,
+    previous ?? null,
+    Date.now(),
+    { usage: currentUsageIndex(), allowReserve: view.allowReserve },
+  )
+  return !decision || decision.pool === "exhausted" ? null : decision.source
+}
+
+/**
+ * False when `serving` is in use while one of `origins` (or the pin) has run out
+ * and the balancer would not choose it to stand in. Start-up and re-binding
+ * move off a dead account without asking about spend; this asks.
+ */
+export function standInAllowed(
+  serving: string,
+  origins: readonly (string | null)[],
+  view: ReplacementView,
+  nowMs: number = Date.now(),
+): boolean {
+  const accounts = listAccounts()
+  const pin = pinOf(loadPersistedAccountSource())
+  const ranOut = [pin, ...origins].some((source) => {
+    if (!source || source === serving) return false
+    const creds = accounts.find((a) => a.source === source)?.credentials
+    // An entry that never held a token was never in use.
+    if (!creds) return source === pin
+    return !!creds.accessToken && creds.expiresAt <= nowMs
+  })
+  if (!ranOut) return true
+  const others = accounts.map((a) => a.source).filter((s) => s !== serving)
+  return replacementFor(new Set(others), view) === serving
+}
+
 /**
  * The stored selection, or null when it pins an account that is gone or cannot
  * authenticate: a dead pin is a stale instruction, so the config decides.
