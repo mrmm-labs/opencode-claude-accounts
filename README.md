@@ -1,8 +1,6 @@
 # opencode-claude-accounts
 
-[![npm](https://img.shields.io/npm/v/opencode-claude-accounts)](https://www.npmjs.com/package/opencode-claude-accounts)
 [![CI](https://github.com/mrmm-labs/opencode-claude-accounts/actions/workflows/ci.yml/badge.svg)](https://github.com/mrmm-labs/opencode-claude-accounts/actions/workflows/ci.yml)
-[![Socket Badge](https://socket.dev/api/badge/npm/package/opencode-claude-accounts)](https://socket.dev/npm/package/opencode-claude-accounts)
 
 Self-contained Anthropic auth provider for OpenCode using your Claude Code credentials — no separate login or API key needed.
 
