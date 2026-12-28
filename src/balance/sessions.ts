@@ -34,6 +34,7 @@ import {
   maybeRotate,
   pinOf,
   resolveActiveConfig,
+  type ReplacementView,
 } from "./rotate.ts"
 import { currentUsageIndex, readUsage } from "./usage.ts"
 import { accountReadKeys } from "./account-key.ts"
@@ -408,5 +409,19 @@ export function resolveSessionCredentials(
     })
   }
 
-  return refreshIfNeeded(account) ?? account.credentials
+  // A replacement obeys what this session declined or opted into. With none,
+  // the account's own token goes back and the caller refuses an expired one.
+  return (
+    refreshIfNeeded(account, 60_000, replacementView(sessionId)) ??
+    account.credentials
+  )
+}
+
+/** What a stand-in may spend for this session. */
+export function replacementView(sessionId: string | null): ReplacementView {
+  if (!sessionId) return {}
+  return {
+    ...(creditsDenied(sessionId) ? { useCredits: false } : {}),
+    allowReserve: reserveAllowed(sessionId),
+  }
 }
