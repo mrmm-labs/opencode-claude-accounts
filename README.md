@@ -276,8 +276,10 @@ would let concurrent sessions hand each other the wrong token.
 
 ### Pins
 
-Selecting one specific account is a pin, and a pin is honoured: the balancer will
-not move off it on threshold or refusal.
+Selecting one specific account is a pin, and a pin is honoured from the next
+request, in running sessions too, whether or not a preset names the account: the
+balancer will not move off it on threshold or refusal. A pin on an account that is
+gone or logged out is ignored.
 
 ```jsonc
 "pinBlocksRotation": true
@@ -287,6 +289,16 @@ Choosing something else still applies immediately. Set `false` to make a pin onl
 a starting point. Note that only an _explicit_ choice creates a pin — provider
 auth running with no selection no longer records one, because doing so silently
 froze the balancer on a rate-limited account.
+
+### New accounts and ids
+
+A new login needs no restart and no preset edit: once every account of the chosen
+preset is spent, an account that no preset names serves next, before any paid
+credit. To keep one out, list the accounts you do want in `accounts`. Accounts
+lent through `door` never join.
+
+Manage accounts, "Change the id of ...", renames an account's id. Presets, groups
+and other settings follow, and the old id stays as an alias so past usage counts.
 
 ### Presets
 

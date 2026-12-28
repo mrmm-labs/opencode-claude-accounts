@@ -133,8 +133,8 @@ flowchart LR
   dec -- no --> stay["keep serving"]
 ```
 
-Rotation is checked on a timer, after every quota reading and on a 429. A pin
-blocks it when `pinBlocksRotation` is on.
+Rotation is checked on a timer, after every quota reading and on a 429. With
+`pinBlocksRotation` on, a pin is a selection of one account and nothing rotates.
 
 ## Door mode
 

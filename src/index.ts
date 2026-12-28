@@ -10,6 +10,7 @@ import {
 import {
   formatQuotaPrefix,
   maybeRotate,
+  selectionRecovery,
   noteRejection,
   spentRetryNow,
   clearSpentSince,
@@ -131,6 +132,7 @@ import {
   initAccounts,
   setActiveAccountSource,
   loadPersistedAccountSource,
+  lookForNewLogin,
   saveAccountSource,
   refreshAccountsList,
   refreshIfNeeded,
@@ -639,15 +641,11 @@ const plugin: PluginWithOptions = async (
       // fetch on open -- its prompts getter is synchronous and OpenCode rejects
       // a promise (verified: /provider/auth 500). Keeping the cache warm here is
       // what makes the switcher current when it is opened.
+      // First, look for a new login when nothing selected can serve, so it is
+      // probed and used on this tick and not when the list next expires.
+      if (timedOutSources.size > 0 || !selectionRecovery().anyUsable)
+        lookForNewLogin()
       topUpQuota("sync-tick")
-
-      if (timedOutSources.size > 0) {
-        try {
-          refreshAccountsList(true)
-        } catch {
-          // Tried again on the next tick.
-        }
-      }
 
       // Rotate on the timer too, not only after a response. Without this a
       // spent account is discovered by the NEXT request, which pays for the
@@ -1433,6 +1431,7 @@ const plugin: PluginWithOptions = async (
                 serverS * 1000 > getMaxRetryDelayMs()
               ) {
                 steps.push("spent")
+                lookForNewLogin()
                 const plan = spentRetryNow(serverS)
                 const spent = await withSpentRetry(response, plan)
                 response = spent.response
