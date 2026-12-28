@@ -6,7 +6,6 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
 
-import type { AccountQuota } from "./balance/quota.ts"
 import { dataFile } from "./paths.ts"
 import { priceOf } from "./prices.ts"
 
@@ -47,19 +46,6 @@ export function isStepUp(from: string | undefined, to: string): boolean {
   // Without a price for the current model, nothing can be shown to be cheaper.
   if (from && !priceOf(from)) return true
   return cost(to) > (from ? cost(from) : Math.min(...MODELS.map(cost)))
-}
-
-/** The included allowance is gone, so anything served now is paid credit. */
-export function includedSpent(
-  q: AccountQuota | undefined,
-  nowSec: number = Math.floor(Date.now() / 1000),
-): boolean {
-  return [q?.fiveHour, q?.sevenDay].some(
-    (w) =>
-      !!w &&
-      (w.resetsAt === undefined || w.resetsAt > nowSec) &&
-      (w.utilization >= 1 || w.status === "rejected"),
-  )
 }
 
 export type Step = {

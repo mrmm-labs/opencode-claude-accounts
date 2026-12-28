@@ -1384,3 +1384,64 @@ describe("OAuth transport selection", () => {
     )
   })
 })
+
+describe("renewal that ends without a token", () => {
+  async function renew(opts: { spent?: boolean }) {
+    const g = globalThis as { __cliDirs?: string[] }
+    const dirs: string[] = []
+    const originalHome = process.env.HOME
+    try {
+      const { credentialsModule } = await loadCredentialsWithCountingKeychain(1)
+      const home = process.env.HOME!
+      if (opts.spent) {
+        const config = join(home, ".config/opencode")
+        const data = join(home, ".local/share/opencode/claude-auth")
+        mkdirSync(config, { recursive: true })
+        mkdirSync(data, { recursive: true })
+        writeFileSync(
+          join(config, "claude-auth.jsonc"),
+          JSON.stringify({ useCredits: false }),
+        )
+        const now = Math.floor(Date.now() / 1000)
+        writeFileSync(
+          join(data, "quota.json"),
+          JSON.stringify({
+            a: {
+              observedAt: now,
+              fiveHour: { utilization: 1, resetsAt: now + 3600 },
+            },
+          }),
+        )
+      }
+      const account = (source: string, expiresAt: number) => ({
+        label: source,
+        source,
+        credentials: {
+          accessToken: `token-${source}`,
+          refreshToken: "",
+          expiresAt,
+        },
+      })
+      const a = account("a", 1)
+      const b = account("b", Date.now() + 3_600_000)
+      credentialsModule.initAccounts([a, b])
+      g.__cliDirs = dirs
+      const got = credentialsModule.refreshIfNeeded(a)
+      return { got: got?.accessToken, cliRuns: dirs.length }
+    } finally {
+      delete g.__cliDirs
+      process.env.HOME = originalHome
+    }
+  }
+
+  it("lends a healthy account when the CLI leaves no new token", async () => {
+    assert.deepEqual(await renew({}), { got: "token-b", cliRuns: 1 })
+  })
+
+  it("does not run the CLI for a spent account with paid credit off", async () => {
+    assert.deepEqual(await renew({ spent: true }), {
+      got: "token-b",
+      cliRuns: 0,
+    })
+  })
+})

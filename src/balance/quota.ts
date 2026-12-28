@@ -220,6 +220,24 @@ export function formatDuration(seconds: number): string {
 const turnedOver = (w: QuotaWindow | undefined, now: number): boolean =>
   w?.resetsAt !== undefined && w.resetsAt > 0 && w.resetsAt <= now
 
+/** How long a full window that names no reset time is believed. */
+const UNDATED_SPENT_S = 15 * 60
+
+/** The included allowance is gone, so anything served now is paid credit. */
+export function includedSpent(
+  q: AccountQuota | undefined,
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return [q?.fiveHour, q?.sevenDay].some(
+    (w) =>
+      !!w &&
+      (w.resetsAt === undefined
+        ? now - q!.observedAt < UNDATED_SPENT_S
+        : w.resetsAt > now) &&
+      (w.utilization >= 1 || w.status === "rejected"),
+  )
+}
+
 /** True when either window of this reading has already reset. */
 export function hasPassedReset(
   q: AccountQuota,
@@ -297,12 +315,56 @@ export type QuotaCache = Record<string, AccountQuota>
 export function readQuotaCache(path: string = quotaCachePath()): QuotaCache {
   // Parsed once per change: this runs several times per request. Shared, so
   // callers must not mutate it.
-  return readJsonFresh(
+  const saved = readJsonFresh(
     path,
     (parsed) =>
       parsed && typeof parsed === "object" ? (parsed as QuotaCache) : {},
     {},
   )
+  const held = unsaved.get(path)
+  if (!held) return saved
+  const cache = { ...saved }
+  for (const [key, q] of held)
+    if ((cache[key]?.observedAt ?? 0) <= q.observedAt) cache[key] = q
+  return cache
+}
+
+/** Readings the file would not take. They count in this process all the same. */
+const unsaved = new Map<string, Map<string, AccountQuota>>()
+
+/**
+ * Within one window usage only grows, so a lower figure, or one for an earlier
+ * window, arrived late. A reset names a later time and gets through.
+ */
+function latest(
+  prior: QuotaWindow | undefined,
+  next: QuotaWindow | undefined,
+): QuotaWindow | undefined {
+  if (prior?.resetsAt === undefined || next?.resetsAt === undefined) return next
+  if (prior.resetsAt !== next.resetsAt)
+    return prior.resetsAt > next.resetsAt ? prior : next
+  const used = (w: QuotaWindow) =>
+    w.status === "rejected" ? Infinity : w.utilization
+  return used(prior) > used(next) ? prior : next
+}
+
+/** A new reading laid over what is already known of the account. */
+function merged(
+  prior: AccountQuota | undefined,
+  quota: AccountQuota,
+): AccountQuota {
+  const fiveHour = latest(prior?.fiveHour, quota.fiveHour)
+  const sevenDay = latest(prior?.sevenDay, quota.sevenDay)
+  return {
+    ...(prior?.extra !== undefined ? { extra: prior.extra } : {}),
+    ...(prior?.activeLimits !== undefined
+      ? { activeLimits: prior.activeLimits }
+      : {}),
+    ...(prior?.limits !== undefined ? { limits: prior.limits } : {}),
+    ...quota,
+    ...(fiveHour ? { fiveHour } : {}),
+    ...(sevenDay ? { sevenDay } : {}),
+  }
 }
 
 /**
@@ -334,14 +396,7 @@ export function writeQuotaForAccount(
       // the account whose credit state decides anything. The prior reading may
       // still be under the old source key, so merge from either.
       const prior = cache[key] ?? cache[source]
-      cache[key] = {
-        ...(prior?.extra !== undefined ? { extra: prior.extra } : {}),
-        ...(prior?.activeLimits !== undefined
-          ? { activeLimits: prior.activeLimits }
-          : {}),
-        ...(prior?.limits !== undefined ? { limits: prior.limits } : {}),
-        ...quota,
-      }
+      cache[key] = merged(prior, quota)
       // The source-keyed entry is now superseded; leaving it lets any reader
       // that still tries the source see a stale window.
       if (key !== source) delete cache[source]
@@ -351,9 +406,14 @@ export function writeQuotaForAccount(
       writeFileSync(tmp, `${JSON.stringify(cache, null, 2)}\n`, "utf8")
       renameSync(tmp, path)
       primeJsonFresh(path, cache)
+      unsaved.get(path)?.delete(key)
       return true
     })
   } catch {
+    const key = accountKey(source)
+    const cache = readQuotaCache(path)
+    const held = unsaved.get(path) ?? new Map<string, AccountQuota>()
+    unsaved.set(path, held.set(key, merged(cache[key] ?? cache[source], quota)))
     return false
   }
 }
@@ -429,7 +489,18 @@ export function quotaForAccount(
   const q = quotaEntry(cache, source)
   // Never aged out: an expired login must show as one, not as nothing.
   if (q?.loginExpired) return q
+  // Nor is a spent window before its reset: it is still spent, however old.
+  if (includedSpent(q, now)) return q
   if (!q || typeof q.observedAt !== "number") return undefined
+  // A full window that names no reset is soon out of date, and must not keep
+  // the account blocked.
+  if (
+    now - q.observedAt >= UNDATED_SPENT_S &&
+    [q.fiveHour, q.sevenDay].some(
+      (w) => w && w.resetsAt === undefined && w.utilization >= 1,
+    )
+  )
+    return undefined
   if (now - q.observedAt > maxAgeSeconds) return undefined
   return q
 }

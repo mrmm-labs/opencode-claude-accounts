@@ -6,7 +6,6 @@ import { describe, it } from "node:test"
 
 import { editTarget, modelLiteral, setJsoncValue } from "./config-edit.ts"
 import {
-  includedSpent,
   unaskedSteps,
   isStepUp,
   modelRows,
@@ -14,6 +13,7 @@ import {
   readSteps,
   recordStep,
 } from "./models.ts"
+import { includedSpent } from "./balance/quota.ts"
 
 const TABLE = `{
   // keep me

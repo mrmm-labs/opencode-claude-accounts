@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import {
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+  mkdirSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -985,5 +991,57 @@ describe("a window past its reset", () => {
     })
     assert.equal(r.probed, 1)
     assert.deepEqual(calls, ["Bearer tok-a"])
+  })
+})
+
+describe("readings that arrive late or cannot be saved", () => {
+  const now = Math.floor(Date.now() / 1000)
+  const five = (utilization: number, resetsAt: number) => ({
+    observedAt: now,
+    fiveHour: { utilization, resetsAt },
+  })
+  const tmp = () => join(mkdtempSync(join(tmpdir(), "quota-")), "q.json")
+
+  it("never goes down within a window, and lets a reset through", () => {
+    const p = tmp()
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    writeQuotaForAccount("a", five(0.99, now + 3600), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 1)
+    writeQuotaForAccount("a", five(0.01, now + 7200), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 0.01)
+    // And the previous window's late answer does not come back.
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.resetsAt, now + 7200)
+  })
+
+  it("keeps a reading the file would not take", () => {
+    const p = tmp()
+    writeQuotaForAccount("a", five(0.5, now + 3600), p)
+    mkdirSync(`${p}.tmp-${process.pid}`)
+    assert.equal(writeQuotaForAccount("a", five(1, now + 3600), p), false)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 1)
+  })
+
+  it("keeps the fullest reading of the latest window in any order", () => {
+    let seed = 7
+    const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let i = 0; i < 100; i++) {
+      const p = tmp()
+      const seen = Array.from({ length: 8 }, () =>
+        five([0.2, 0.99, 1][pick(3)]!, now + 3600 * (1 + pick(2))),
+      )
+      for (const q of seen) writeQuotaForAccount("a", q, p)
+      const last = Math.max(...seen.map((q) => q.fiveHour.resetsAt))
+      const fullest = Math.max(
+        ...seen
+          .filter((q) => q.fiveHour.resetsAt === last)
+          .map((q) => q.fiveHour.utilization),
+      )
+      assert.deepEqual(
+        readQuotaCache(p).a?.fiveHour,
+        { utilization: fullest, resetsAt: last },
+        `case ${i}: ${JSON.stringify(seen)}`,
+      )
+    }
   })
 })
