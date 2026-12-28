@@ -70,8 +70,7 @@
     "./tui": "./tui/claude-auth-tui.tsx"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "scripts": {
     "build": "rm -rf .dist-next && tsc --outDir .dist-next && cp src/anthropic-prompt.txt .dist-next/ && node scripts/swap-dist.mjs && node scripts/stamp.mjs",
