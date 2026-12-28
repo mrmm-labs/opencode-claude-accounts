@@ -3310,7 +3310,7 @@ describe("hooks for other plugins", () => {
 
   async function sendIn(
     state: State,
-    answer: () => Response = () => new Response("{}"),
+    answer: (account: string, n: number) => Response = () => new Response("{}"),
   ) {
     const originalHome = process.env.HOME
     const originalFetch = globalThis.fetch
@@ -3369,7 +3369,7 @@ describe("hooks for other plugins", () => {
       globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
         const token = new Headers(init?.headers).get("authorization")!
         sent.push(token.replace("Bearer token-", "acct-"))
-        return answer()
+        return answer(sent.at(-1)!, sent.length - 1)
       }) as typeof fetch
       const plugin = await mod.default({} as never)
       const typed = plugin as { auth?: { loader?: TestAuthLoader } }
@@ -3383,6 +3383,9 @@ describe("hooks for other plugins", () => {
         { models: {} },
       )
       sent.length = 0
+      // Retry pauses end at once.
+      globalThis.setTimeout = ((fn: () => void) =>
+        originalSetTimeout(fn, 0)) as unknown as typeof setTimeout
       let status: number | undefined
       let text = ""
       try {
@@ -3493,6 +3496,81 @@ describe("hooks for other plugins", () => {
         free
       )
         assert.equal(sent.length, 1, at)
+    }
+  })
+
+  type Headed = "none" | "fine" | "spent" | "rejected" | "undated"
+  const SHOWS_SPENT = new Set<Headed>(["spent", "rejected", "undated"])
+  const reply = (status: number, headed: Headed, retryAfter?: string) => {
+    const h = new Headers()
+    const five = "anthropic-ratelimit-unified-5h"
+    if (headed !== "none") {
+      const full = headed === "spent" || headed === "undated"
+      h.set(`${five}-utilization`, full ? "1" : "0.9")
+      if (headed !== "undated")
+        h.set(`${five}-reset`, String(Math.floor(Date.now() / 1000) + 3600))
+      if (headed === "rejected") h.set(`${five}-status`, "rejected")
+    }
+    if (retryAfter) h.set("retry-after", retryAfter)
+    return new Response("{}", { status, headers: h })
+  }
+
+  it("does not resend a 429 or 529 that shows the account spent", async () => {
+    for (const status of [429, 529])
+      for (const headed of ["spent", "rejected"] as const)
+        for (const retryAfter of [undefined, "1"]) {
+          const got = await sendIn({ ...plain, a: "fine" }, () =>
+            reply(status, headed, retryAfter),
+          )
+          const at = `${status} ${headed} ${retryAfter}`
+          assert.deepEqual(got.sent, ["acct-a"], at)
+          assert.equal(got.status, 429, at)
+          assert.match(got.text, /Nothing was sent: paid credit is off/, at)
+        }
+  })
+
+  it("still retries a 529 on an account with room", async () => {
+    const got = await sendIn({ ...plain, a: "fine" }, (_, n) =>
+      reply(n ? 200 : 529, "fine"),
+    )
+    assert.deepEqual(got.sent, ["acct-a", "acct-a"])
+    assert.equal(got.status, 200)
+  })
+
+  it("never resends unpinned after an answer showed the account spent", async () => {
+    let seed = 4242
+    const pick = <T>(from: readonly T[]): T => {
+      seed = (seed * 48271) % 2147483647
+      return from[seed % from.length]!
+    }
+    for (let i = 0; i < 60; i++) {
+      const state: State = {
+        ...plain,
+        a: pick(["fine", "none", "over"] as const),
+        b: pick(["fine", "none", "spent5"] as const),
+        mode: pick(["plain", "plain", "preset", "door", "reserved"] as const),
+        pin: pick([null, null, null, "acct-a"] as const),
+        deniedBy: pick(["config", "session"] as const),
+      }
+      const script = Array.from({ length: 12 }, () => ({
+        status: pick([429, 529, 429, 529, 401, 200]),
+        headed: pick(["none", "fine", "spent", "rejected", "undated"] as const),
+        retryAfter: pick([undefined, "1", "3600"]),
+      }))
+      const spent = new Set<string>()
+      const bad: string[] = []
+      await sendIn(state, (account, n) => {
+        if (spent.has(account) && state.pin !== account)
+          bad.push(`send ${n} on ${account}`)
+        const step = script[n % script.length]!
+        if (SHOWS_SPENT.has(step.headed)) spent.add(account)
+        return reply(step.status, step.headed, step.retryAfter)
+      })
+      assert.deepEqual(
+        bad,
+        [],
+        `case ${i}: ${JSON.stringify({ state, script })}`,
+      )
     }
   })
 })
