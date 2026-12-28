@@ -24,7 +24,7 @@ export type OtelConfig = {
   lanes?: Record<string, string>
   /** Replaces "opencode" in every service.name, so two installs on one collector can be told apart. */
   serviceName?: string
-  /** False: a failed tool call sends only the kind of error, never its text. */
+  /** Put the error text of a failed tool call on its span. Off by default: only the kind is sent. */
   errorText?: boolean
 }
 
@@ -133,11 +133,11 @@ const ERROR_KINDS: readonly [RegExp, string][] = [
 
 /**
  * The status message of a failed tool call. An error can quote a command, a path or file content, so
- * `otel.errorText: false` sends only a word from the closed list above, or the exit code.
+ * only a word from the closed list above, or the exit code, goes out unless `otel.errorText` is true.
  */
 export function spanError(e: unknown, text: boolean | undefined): string {
   const s = String(e)
-  if (text !== false) return s.slice(0, 120)
+  if (text === true) return s.slice(0, 120)
   const exit = /\bexit(?:ed with)?(?: code| status)?:? (\d{1,3})\b/i.exec(s)
   if (exit) return `exit ${exit[1]}`
   return ERROR_KINDS.find(([re]) => re.test(s))?.[1] ?? "error"
