@@ -19,7 +19,11 @@ import {
   type ClaudeCredentials,
 } from "./keychain.ts"
 import { resetExcludedBetas } from "./betas.ts"
-import { type ReplacementView, replacementFor } from "./balance/rotate.ts"
+import {
+  type ReplacementView,
+  replacementFor,
+  wouldCharge,
+} from "./balance/rotate.ts"
 import { emitNotice } from "./notify.ts"
 import { acquireRefreshLock } from "./refresh-lock.ts"
 import { KeychainTimeoutError, timedOutSources } from "./keychain-timeouts.ts"
@@ -791,46 +795,45 @@ export function refreshIfNeeded(
   // A failed CLI run blocks for up to 2x60 s, so it is not repeated at once.
   const failedRecently =
     Date.now() - (cliFailedAt.get(target.source) ?? 0) < RENEW_RETRY_MS
+  // Renewing through the CLI sends a model request, which is paid credit on a
+  // spent account.
+  const charges = wouldCharge(target.source, view ?? {})
+  if (charges)
+    log("refresh_cli_skipped", {
+      source: target.source,
+      reason: "spent account and paid credit is off",
+    })
+  const runCli = !failedRecently && !charges
   const cliSucceeded =
-    !failedRecently &&
+    runCli &&
     refreshViaCli(
       target.configDir,
       isSuffixedAccount,
       target.source === PRIMARY_SERVICE,
     )
-  if (!cliSucceeded && !failedRecently)
-    cliFailedAt.set(target.source, Date.now())
-  if (!cliSucceeded) {
-    const fallback = replace()
-    if (fallback) {
-      lentTo.set(target.source, {
-        source: credentialOwner(fallback, target.source)!,
-        until: Date.now() + LEND_COOLDOWN_MS,
-      })
-      return fallback
-    }
-
-    emitNotice({
-      kind: "refresh-failed",
-      source: target.source,
-      reason: "every refresh path failed",
-    })
-    log("refresh_exhausted", {
-      source: target.source,
-      hadCredentials: false,
-      expiresAt: undefined,
-    })
-    return null
-  }
-
-  const refreshed = refreshAccount(target.source, target.configDir)
-
+  const refreshed = cliSucceeded
+    ? refreshAccount(target.source, target.configDir)
+    : undefined
   if (refreshed && refreshed.expiresAt > Date.now() + 60_000) {
     target.credentials = refreshed
     return refreshed
   }
+  if (runCli) cliFailedAt.set(target.source, Date.now())
 
-  cliFailedAt.set(target.source, Date.now())
+  const fallback = replace()
+  if (fallback) {
+    lentTo.set(target.source, {
+      source: credentialOwner(fallback, target.source)!,
+      until: Date.now() + LEND_COOLDOWN_MS,
+    })
+    return fallback
+  }
+
+  emitNotice({
+    kind: "refresh-failed",
+    source: target.source,
+    reason: "every refresh path failed",
+  })
   log("refresh_exhausted", {
     source: target.source,
     hadCredentials: !!refreshed,
@@ -956,7 +959,9 @@ export function invalidateCredentialCache(): void {
   }
 }
 
-export function getCachedCredentials(): ClaudeCredentials | null {
+export function getCachedCredentials(
+  view: ReplacementView = {},
+): ClaudeCredentials | null {
   const account = getActiveAccount()
   if (!account) return null
 
@@ -979,7 +984,7 @@ export function getCachedCredentials(): ClaudeCredentials | null {
     reason: cached ? "stale or expiring" : "empty",
   })
 
-  const fresh = refreshIfNeeded(account)
+  const fresh = refreshIfNeeded(account, 60_000, view)
   if (!fresh) {
     log("credentials_unavailable", { source: account.source })
     accountCacheMap.delete(account.source)

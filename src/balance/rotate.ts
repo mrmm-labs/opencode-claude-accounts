@@ -168,6 +168,19 @@ export function spentSources(): Set<string> {
   )
 }
 
+/**
+ * Paid credit is off and a selected account is only waiting for its reset: the
+ * answer is when it is back, not that a login failed.
+ */
+export function waitingForReset(view: ReplacementView): boolean {
+  if (view.useCredits !== false && getConfig().useCredits !== false)
+    return false
+  const spent = spentSources()
+  return selectedMembers().members.some(
+    (m) => m.credential !== "unusable" && spent.has(m.source),
+  )
+}
+
 /** Whether the balancer would choose `source` if it were the only one left. */
 export function balancerAllows(source: string, view: ReplacementView): boolean {
   const others = listAccounts()
@@ -688,6 +701,22 @@ export function noteSuccess(source: string | null): void {
   if (source) clearEjection(source)
 }
 
+/** The accounts the current selection covers, and its config. */
+function selectedMembers(nowMs: number = Date.now()) {
+  const accounts = listAccounts()
+  const { cfg } = resolveActiveConfig(
+    getConfig(),
+    liveSelection(loadPersistedAccountSource(), accounts, nowMs),
+  )
+  const all = accounts.map((a) => ({
+    source: a.source,
+    label: a.label,
+    credential: credentialState(a, nowMs),
+  }))
+  const inPool = new Set(resolvePools(all, cfg).flatMap((p) => p.accounts))
+  return { cfg, members: all.filter((m) => inPool.has(m.source)) }
+}
+
 /**
  * Whether anything in the current selection can serve, and which account is
  * back first when nothing can. Shared by the 429 rewrite and the sidebar, so
@@ -698,18 +727,7 @@ export function selectionRecovery(nowMs: number = Date.now()): {
   next?: { name: string; at: number }
 } {
   try {
-    const accounts = listAccounts()
-    const { cfg } = resolveActiveConfig(
-      getConfig(),
-      liveSelection(loadPersistedAccountSource(), accounts, nowMs),
-    )
-    const all = accounts.map((a) => ({
-      source: a.source,
-      label: a.label,
-      credential: credentialState(a, nowMs),
-    }))
-    const inPool = new Set(resolvePools(all, cfg).flatMap((p) => p.accounts))
-    const members = all.filter((m) => inPool.has(m.source))
+    const { cfg, members } = selectedMembers(nowMs)
     const cache = readQuotaCache()
     const anyUsable = assess(members, cache, cfg, nowMs).some((h) => h.healthy)
     const first = recoveryTimes(members, cache, cfg, nowMs)[0]

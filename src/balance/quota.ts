@@ -43,6 +43,10 @@ export type QuotaWindow = {
   resetsAt?: number
   /** Server's own verdict: allowed | allowed_warning | rejected. */
   status?: string
+  /** When the response carrying this reading arrived (unix seconds). */
+  at?: number
+  /** The last time this window was seen with room, if it has room. */
+  freeAt?: number
 }
 
 /**
@@ -178,6 +182,15 @@ function parseWindow(
   }
 }
 
+// Several places read the same response; only its arrival counts.
+const arrivedAt = new WeakMap<object, number>()
+
+/** A copy of a response keeps the arrival time of the one it copies. */
+export function keepArrival(from: object, to: object): void {
+  const at = arrivedAt.get(from)
+  if (at !== undefined && !arrivedAt.has(to)) arrivedAt.set(to, at)
+}
+
 /**
  * Read quota from response headers, or undefined when none are present.
  *
@@ -191,12 +204,14 @@ export function parseQuotaHeaders(
   const fiveHour = parseWindow(headers, "5h")
   const sevenDay = parseWindow(headers, "7d")
   if (!fiveHour && !sevenDay) return undefined
+  const observedAt = arrivedAt.get(headers) ?? now
+  arrivedAt.set(headers, observedAt)
 
   return {
     fiveHour,
     sevenDay,
     representative: headerValue(headers, `${PREFIX}representative-claim`),
-    observedAt: now,
+    observedAt,
   }
 }
 
@@ -224,6 +239,9 @@ const turnedOver = (w: QuotaWindow | undefined, now: number): boolean =>
 /** How long a full window that names no reset time is believed. */
 const UNDATED_SPENT_S = 15 * 60
 
+const isFull = (w: QuotaWindow): boolean =>
+  w.utilization >= 1 || w.status === "rejected"
+
 /** The included allowance is gone, so anything served now is paid credit. */
 export function includedSpent(
   q: AccountQuota | undefined,
@@ -233,9 +251,9 @@ export function includedSpent(
     (w) =>
       !!w &&
       (w.resetsAt === undefined
-        ? now - q!.observedAt < UNDATED_SPENT_S
+        ? now - (w.at ?? q!.observedAt) < UNDATED_SPENT_S
         : w.resetsAt > now) &&
-      (w.utilization >= 1 || w.status === "rejected"),
+      isFull(w),
   )
 }
 
@@ -316,12 +334,98 @@ export type QuotaCache = Record<string, AccountQuota>
 export function readQuotaCache(path: string = quotaCachePath()): QuotaCache {
   // Parsed once per change: this runs several times per request. Shared, so
   // callers must not mutate it.
-  return readJsonFresh(
+  const saved = readJsonFresh(
     path,
     (parsed) =>
       parsed && typeof parsed === "object" ? (parsed as QuotaCache) : {},
     {},
   )
+  const held = unsaved.get(path)
+  if (!held) return saved
+  const cache = { ...saved }
+  for (const [key, q] of held) {
+    const file = cache[key]
+    cache[key] = !file
+      ? q
+      : file.observedAt <= q.observedAt
+        ? merged(file, q)
+        : merged(q, file)
+  }
+  return cache
+}
+
+/** Readings the file would not take. They count in this process all the same. */
+const unsaved = new Map<string, Map<string, AccountQuota>>()
+
+/** Reset times this close, or one not named, are the same window. */
+const SAME_WINDOW_S = 120
+/** The provider can lower use mid-window; believed this long after a fuller one. */
+const LOWERED_S = 300
+
+/**
+ * The one comparison of two readings of a window, whatever their order or
+ * source. A later window wins. Within one the fuller counts, unless the lower
+ * arrived long enough after it.
+ */
+function latest(
+  a: QuotaWindow | undefined,
+  b: QuotaWindow | undefined,
+): QuotaWindow | undefined {
+  if (!a || !b) return b ?? a
+  const ra = a.resetsAt
+  const rb = b.resetsAt
+  if (ra !== undefined && rb !== undefined && Math.abs(ra - rb) > SAME_WINDOW_S)
+    return ra > rb ? a : b
+  // Over before the other was read.
+  if (ra !== undefined && ra <= b.at!) return b
+  if (rb !== undefined && rb <= a.at!) return a
+
+  const use = (w: QuotaWindow) => (isFull(w) ? 1 : w.utilization)
+  const [high, low] =
+    use(a) > use(b) || (use(a) === use(b) && a.at! >= b.at!) ? [a, b] : [b, a]
+  const seen = isFull(high) ? (low.freeAt ?? low.at!) : low.at!
+  const kept = seen - high.at! >= LOWERED_S ? low : high
+  const other = kept === high ? low : high
+  if (isFull(kept))
+    return isFull(other) && kept.resetsAt === undefined
+      ? { ...kept, resetsAt: other.resetsAt }
+      : kept
+  return {
+    ...kept,
+    freeAt: Math.max(
+      kept.freeAt ?? kept.at!,
+      isFull(other) ? 0 : (other.freeAt ?? other.at!),
+    ),
+  }
+}
+
+/** A new reading laid over what is already known of the account. */
+function merged(
+  prior: AccountQuota | undefined,
+  quota: AccountQuota,
+): AccountQuota {
+  // Stamped once, with its own reading's time; never restamped.
+  const stamped = (w: QuotaWindow | undefined, q: AccountQuota | undefined) =>
+    w && { ...w, at: w.at ?? q!.observedAt }
+  const fiveHour = latest(
+    stamped(prior?.fiveHour, prior),
+    stamped(quota.fiveHour, quota),
+  )
+  const sevenDay = latest(
+    stamped(prior?.sevenDay, prior),
+    stamped(quota.sevenDay, quota),
+  )
+  return {
+    ...(prior?.extra !== undefined ? { extra: prior.extra } : {}),
+    ...(prior?.activeLimits !== undefined
+      ? { activeLimits: prior.activeLimits }
+      : {}),
+    ...(prior?.limits !== undefined ? { limits: prior.limits } : {}),
+    ...quota,
+    observedAt: Math.max(prior?.observedAt ?? 0, quota.observedAt),
+    ...(fiveHour ? { fiveHour } : {}),
+    ...(sevenDay ? { sevenDay } : {}),
+  }
 }
 
 /**
@@ -353,14 +457,7 @@ export function writeQuotaForAccount(
       // the account whose credit state decides anything. The prior reading may
       // still be under the old source key, so merge from either.
       const prior = cache[key] ?? cache[source]
-      cache[key] = {
-        ...(prior?.extra !== undefined ? { extra: prior.extra } : {}),
-        ...(prior?.activeLimits !== undefined
-          ? { activeLimits: prior.activeLimits }
-          : {}),
-        ...(prior?.limits !== undefined ? { limits: prior.limits } : {}),
-        ...quota,
-      }
+      cache[key] = merged(prior, quota)
       // The source-keyed entry is now superseded; leaving it lets any reader
       // that still tries the source see a stale window.
       if (key !== source) delete cache[source]
@@ -370,9 +467,14 @@ export function writeQuotaForAccount(
       writeFileSync(tmp, `${JSON.stringify(cache, null, 2)}\n`, "utf8")
       renameSync(tmp, path)
       primeJsonFresh(path, cache)
+      unsaved.get(path)?.delete(key)
       return true
     })
   } catch {
+    const key = accountKey(source)
+    const cache = readQuotaCache(path)
+    const held = unsaved.get(path) ?? new Map<string, AccountQuota>()
+    unsaved.set(path, held.set(key, merged(cache[key] ?? cache[source], quota)))
     return false
   }
 }
@@ -454,9 +556,12 @@ export function quotaForAccount(
   // A full window that names no reset is soon out of date, and must not keep
   // the account blocked.
   if (
-    now - q.observedAt >= UNDATED_SPENT_S &&
     [q.fiveHour, q.sevenDay].some(
-      (w) => w && w.resetsAt === undefined && w.utilization >= 1,
+      (w) =>
+        w &&
+        w.resetsAt === undefined &&
+        w.utilization >= 1 &&
+        now - (w.at ?? q.observedAt) >= UNDATED_SPENT_S,
     )
   )
     return undefined
@@ -786,6 +891,7 @@ export async function refreshQuotas(
     try {
       const [url, init] = buildUsageRequest(account.accessToken)
       const res = await fetchImpl(url, init)
+      const arrived = now()
 
       // This endpoint allows roughly one call an hour per account and answers
       // 429 with a retry-after measured in thousands of seconds. Probing
@@ -803,7 +909,7 @@ export async function refreshQuotas(
         continue
       }
 
-      const quota = parseUsageBody(await res.json().catch(() => null), now())
+      const quota = parseUsageBody(await res.json().catch(() => null), arrived)
       if (quota) {
         // No merge here: writeQuotaForAccount owns that now, for both writers.
         writeQuotaForAccount(account.source, quota, path)

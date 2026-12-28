@@ -1,6 +1,13 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import {
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+  mkdirSync,
+  rmdirSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -27,6 +34,7 @@ import {
   formatDuration,
   formatQuotaPrefix,
   parseQuotaHeaders,
+  includedSpent,
   quotaForAccount,
   readQuotaCache,
   writeQuotaForAccount,
@@ -319,7 +327,12 @@ describe("cache", () => {
     const p = tmp()
     const q = parseQuotaHeaders(REAL_HEADERS, OBSERVED)!
     assert.equal(writeQuotaForAccount("Claude Code-credentials", q, p), true)
-    assert.deepEqual(readQuotaCache(p)["Claude Code-credentials"], q)
+    const { fiveHour, sevenDay, ...rest } = q
+    assert.deepEqual(readQuotaCache(p)["Claude Code-credentials"], {
+      ...rest,
+      fiveHour: { ...fiveHour, at: OBSERVED },
+      sevenDay: { ...sevenDay, at: OBSERVED },
+    })
   })
 
   it("keeps accounts independent", () => {
@@ -721,7 +734,7 @@ describe("usage endpoint", () => {
     writeQuotaForAccount("x", parseUsageBody(PAYLOAD, 1_700_000_000)!, path)
     writeQuotaForAccount(
       "x",
-      { fiveHour: { utilization: 0.2 }, observedAt: 1_700_000_100 },
+      { fiveHour: { utilization: 0.2 }, observedAt: 1_700_000_300 },
       path,
     )
     const q = JSON.parse(readFileSync(path, "utf8")).x
@@ -985,5 +998,146 @@ describe("a window past its reset", () => {
     })
     assert.equal(r.probed, 1)
     assert.deepEqual(calls, ["Bearer tok-a"])
+  })
+})
+
+describe("readings that arrive late or cannot be saved", () => {
+  const now = Math.floor(Date.now() / 1000)
+  const five = (utilization: number, resetsAt: number) => ({
+    observedAt: now,
+    fiveHour: { utilization, resetsAt },
+  })
+  const tmp = () => join(mkdtempSync(join(tmpdir(), "quota-")), "q.json")
+
+  it("never goes down within a window, and lets a reset through", () => {
+    const p = tmp()
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    writeQuotaForAccount("a", five(0.99, now + 3600), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 1)
+    writeQuotaForAccount("a", five(0.01, now + 7200), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 0.01)
+    // And the previous window's late answer does not come back.
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.resetsAt, now + 7200)
+  })
+
+  it("counts a full reading over a late lower one that names no reset", () => {
+    const p = tmp()
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    writeQuotaForAccount(
+      "a",
+      { observedAt: now - 60, fiveHour: { utilization: 0.99 } },
+      p,
+    )
+    assert.equal(includedSpent(readQuotaCache(p).a, now), true)
+  })
+
+  it("keeps a held full reading over another process's newer lower one", () => {
+    const p = tmp()
+    mkdirSync(`${p}.tmp-${process.pid}`)
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    const other = five(0.99, now + 3600)
+    writeFileSync(p, JSON.stringify({ a: { ...other, observedAt: now + 5 } }))
+    assert.equal(includedSpent(readQuotaCache(p).a, now + 5), true)
+  })
+
+  it("lets a lower reading through 5 minutes later", () => {
+    const p = tmp()
+    writeQuotaForAccount("a", five(1, now + 3600), p)
+    const at = (s: number, u: number) => ({
+      ...five(u, now + 3599),
+      observedAt: now + s,
+    })
+    writeQuotaForAccount("a", at(299, 0.4), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 1)
+    writeQuotaForAccount("a", at(300, 0.4), p)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 0.4)
+  })
+
+  it("keeps the time the headers arrived when they are read again", () => {
+    const headers = new Headers({
+      "anthropic-ratelimit-unified-5h-utilization": "0.5",
+    })
+    assert.equal(parseQuotaHeaders(headers, now)?.observedAt, now)
+    assert.equal(parseQuotaHeaders(headers, now + 600)?.observedAt, now)
+  })
+
+  it("keeps a reading the file would not take", () => {
+    const p = tmp()
+    writeQuotaForAccount("a", five(0.5, now + 3600), p)
+    mkdirSync(`${p}.tmp-${process.pid}`)
+    assert.equal(writeQuotaForAccount("a", five(1, now + 3600), p), false)
+    assert.equal(readQuotaCache(p).a?.fiveHour?.utilization, 1)
+  })
+
+  it("never clears a spent account, and unblocks it after a lower reading or a reset", async () => {
+    // Two processes: each holds its own unsaved readings.
+    const procs = [
+      await import("./quota.ts?process=1" as "./quota.ts"),
+      await import("./quota.ts?process=2" as "./quota.ts"),
+    ]
+    let seed = 7
+    const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let i = 0; i < 600; i++) {
+      const p = tmp()
+      const reset = now - 400
+      const next = now + 3600
+      // Half the runs cross a real reset; its readings are older than it.
+      const crosses = pick(2) === 0
+      const seen = Array.from({ length: 2 + pick(5) }, () => {
+        const old = crosses && pick(2) === 0
+        const at = old ? reset - 1 - pick(300) : reset + pick(400)
+        const utilization = [0.2, 0.99, 1][pick(3)]!
+        const resetsAt = old ? reset : next - pick(2)
+        return {
+          old,
+          at,
+          utilization,
+          dated: pick(3) > 0,
+          resetsAt,
+          proc: pick(2),
+          blocked: pick(3) === 0,
+          saved: false,
+        }
+      })
+      for (const r of seen) {
+        const tmpName = `${p}.tmp-${process.pid}`
+        if (r.blocked) mkdirSync(tmpName)
+        r.saved = procs[r.proc]!.writeQuotaForAccount(
+          "a",
+          {
+            observedAt: r.at,
+            fiveHour: {
+              utilization: r.utilization,
+              ...(r.dated ? { resetsAt: r.resetsAt } : {}),
+            },
+          },
+          p,
+        )
+        if (r.blocked) rmdirSync(tmpName)
+      }
+      const current = seen.filter((r) => !crosses || !r.old)
+      const full = current.filter((r) => r.utilization >= 1)
+      const lastFull = Math.max(...full.map((r) => r.at))
+      const lower = current.filter(
+        (r) => r.utilization < 1 && r.at - lastFull >= 300,
+      )
+      for (const [n, proc] of procs.entries()) {
+        const knows = (r: (typeof seen)[number]) => r.saved || r.proc === n
+        const spent = proc.includedSpent(proc.readQuotaCache(p).a, now)
+        const why = `case ${i}, process ${n}: ${JSON.stringify(seen)}`
+        if (full.some((r) => r.at === lastFull && knows(r)) && !lower.length)
+          assert.equal(spent, true, why)
+        // Nothing full in this window, or a lower reading long after it.
+        // An undated full reading from before a reset cannot be told apart
+        // from a new one; it waits out the same 5 or 15 minutes.
+        const freed = full.length
+          ? lower.some(knows)
+          : crosses &&
+            current.some((r) => r.dated && knows(r)) &&
+            !seen.some((r) => r.old && !r.dated && r.utilization >= 1)
+        if (freed) assert.equal(spent, false, why)
+      }
+    }
   })
 })
