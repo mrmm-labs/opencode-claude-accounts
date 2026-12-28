@@ -8,8 +8,11 @@ import {
   Exporter,
   mcpServer,
   SessionTracer,
+  spanError,
   traceIdFor,
+  type Span,
 } from "./otel.ts"
+import { encodeMetrics, toolMetric, type Point } from "./otel-metrics.ts"
 
 describe("encode", () => {
   it("gives every span of a session the same trace id and typed attributes", () => {
@@ -219,5 +222,102 @@ describe("costUsd", () => {
       13,
     )
     assert.equal(costUsd("gpt-x", u), undefined)
+  })
+})
+
+describe("otel.serviceName", () => {
+  const span = (service?: string): Span => ({
+    name: "x",
+    start: 0,
+    end: 1,
+    attrs: {},
+    ...(service ? { service } : {}),
+  })
+  const names = (serviceName?: string) =>
+    (
+      encode(
+        [undefined, "opencode/build", "mcp/github", "anthropic"].map(span),
+        serviceName,
+      ) as any
+    ).resourceSpans.map((r: any) => r.resource.attributes[0].value.stringValue)
+
+  it("puts this install's name in front of every service", () => {
+    assert.deepEqual(names("ci-runner"), [
+      "ci-runner",
+      "ci-runner/build",
+      "ci-runner/mcp/github",
+      "ci-runner/anthropic",
+    ])
+  })
+
+  it("changes nothing when it is not set", () => {
+    assert.deepEqual(names(), [
+      "opencode",
+      "opencode/build",
+      "mcp/github",
+      "anthropic",
+    ])
+  })
+
+  it("reaches both endpoints from the config", async () => {
+    const seen: string[] = []
+    const post = async (_: string, init: RequestInit) => {
+      const b = JSON.parse(String(init.body))
+      const [r] = b.resourceSpans ?? b.resourceMetrics
+      seen.push(r.resource.attributes[0].value.stringValue)
+    }
+    const c = () => ({ endpoint: "http://h", serviceName: "ci-runner" })
+    const spans = new Exporter(c, post, 60_000)
+    spans.add(span())
+    await spans.flush()
+    const metrics = new Exporter<Point>(c, post, 60_000, undefined, {
+      path: "/v1/metrics",
+      encode: encodeMetrics,
+    })
+    metrics.add(toolMetric({ tool: "read", ok: true, at: 1 }))
+    await metrics.flush()
+    assert.deepEqual(seen, ["ci-runner", "ci-runner"])
+  })
+
+  it("is kept only when it is a short plain name", () => {
+    const name = (serviceName: unknown) =>
+      sanitize({ otel: { endpoint: "http://h", serviceName } }).otel
+        ?.serviceName
+    assert.equal(name("ci-runner"), "ci-runner")
+    for (const bad of ["", "a b", "/home/x", "x".repeat(33), 4])
+      assert.equal(name(bad), undefined)
+  })
+})
+
+describe("otel.errorText", () => {
+  it("keeps the first 120 characters by default", () => {
+    assert.equal(spanError("x".repeat(200), undefined), "x".repeat(120))
+    assert.equal(spanError("boom", true), "boom")
+  })
+
+  it("sends only a kind from a closed list when it is off", () => {
+    for (const [text, kind] of [
+      ["Command timed out: cat /srv/MARKER", "timeout"],
+      ["ETIMEDOUT MARKER", "timeout"],
+      ["Permission denied: /srv/MARKER", "refused"],
+      ["forbidden_target MARKER", "refused"],
+      ["connect ECONNREFUSED MARKER", "refused"],
+      ["MARKER failed with exit code 128", "exit 128"],
+      ["exit code: 1 MARKER", "exit 1"],
+      ["exit code 4915112345 MARKER", "error"],
+      ["The operation was aborted MARKER", "aborted"],
+      ["ENOENT: no such file, open '/srv/MARKER'", "not_found"],
+      ["MARKER", "error"],
+    ] as const)
+      assert.equal(spanError(text, false), kind)
+  })
+
+  it("is off for any value that is not true", () => {
+    const flag = (errorText: unknown) =>
+      sanitize({ otel: { endpoint: "http://h", errorText } }).otel?.errorText
+    assert.equal(flag(undefined), undefined)
+    assert.equal(flag(true), true)
+    assert.equal(flag(false), false)
+    assert.equal(flag("false"), false)
   })
 })

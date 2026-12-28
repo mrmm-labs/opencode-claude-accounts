@@ -22,6 +22,10 @@ export type OtelConfig = {
   includeSessionTitle?: boolean
   /** Root session id to lane name: puts `opencode.lane` on metrics, "other" for a session not listed. */
   lanes?: Record<string, string>
+  /** Replaces "opencode" in every service.name, so two installs on one collector can be told apart. */
+  serviceName?: string
+  /** False: a failed tool call sends only the kind of error, never its text. */
+  errorText?: boolean
 }
 
 /**
@@ -110,19 +114,48 @@ const value = (v: Exclude<Attr, undefined>) =>
 
 const nanos = (ms: number) => `${Math.round(ms)}000000`
 
+/** `s`, a service this plugin names itself, under the install's own name; unchanged without one. */
+const serviceFor = (s: string | undefined, own: string | undefined): string => {
+  const name = s ?? "opencode"
+  if (!own) return name
+  return name === "opencode" || name.startsWith("opencode/")
+    ? own + name.slice("opencode".length)
+    : `${own}/${name}`
+}
+
+/** What a failed call says when its text must stay here: the first kind that matches, else "error". */
+const ERROR_KINDS: readonly [RegExp, string][] = [
+  [/time[d-]?[ -]?out/i, "timeout"],
+  [/refused|denied|forbidden|rejected|not allowed|EACCES|EPERM/i, "refused"],
+  [/abort|cancel/i, "aborted"],
+  [/ENOENT|not found|no such/i, "not_found"],
+]
+
+/**
+ * The status message of a failed tool call. An error can quote a command, a path or file content, so
+ * `otel.errorText: false` sends only a word from the closed list above, or the exit code.
+ */
+export function spanError(e: unknown, text: boolean | undefined): string {
+  const s = String(e)
+  if (text !== false) return s.slice(0, 120)
+  const exit = /\bexit(?:ed with)?(?: code| status)?:? (\d{1,3})\b/i.exec(s)
+  if (exit) return `exit ${exit[1]}`
+  return ERROR_KINDS.find(([re]) => re.test(s))?.[1] ?? "error"
+}
+
 /**
  * The OTLP/JSON body for a batch of spans, one resource per service. With a valid
  * $TRACEPARENT every span joins that trace and a span with no parent hangs under its span.
  */
 export function encode(
   spans: readonly Span[],
-  service = "opencode",
+  serviceName?: string,
   traceparent: string | undefined = process.env.TRACEPARENT,
 ): object {
   const job = parseTraceparent(traceparent)
   const byService = new Map<string, Span[]>()
   for (const s of spans) {
-    const k = s.service ?? service
+    const k = serviceFor(s.service, serviceName)
     byService.set(k, [...(byService.get(k) ?? []), s])
   }
   return {
@@ -176,7 +209,7 @@ export class Exporter<T = Span> {
   private everyMs: number
   private spool: Spool | undefined
   private path: string
-  private encode: (batch: T[]) => object
+  private encode: (batch: T[], c: OtelConfig) => object
 
   constructor(
     config: () => OtelConfig | undefined,
@@ -184,9 +217,9 @@ export class Exporter<T = Span> {
     everyMs = 2000,
     spool?: Spool,
     /** Where and how to post: traces by default, `/v1/metrics` for the metrics exporter. */
-    kind: { path: string; encode: (batch: T[]) => object } = {
+    kind: { path: string; encode: (batch: T[], c: OtelConfig) => object } = {
       path: "/v1/traces",
-      encode: (b) => encode(b as Span[]),
+      encode: (b, c) => encode(b as Span[], c.serviceName),
     },
   ) {
     this.path = kind.path
@@ -235,7 +268,7 @@ export class Exporter<T = Span> {
     const c = this.config()
     const batch = this.queue.splice(0)
     if (!c?.endpoint || !batch.length) return
-    const body = JSON.stringify(this.encode(batch))
+    const body = JSON.stringify(this.encode(batch, c))
     const spool = this.spool
     if (!spool) {
       await this.send(c, body)
