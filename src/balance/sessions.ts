@@ -48,6 +48,7 @@ import {
 import { type QuotaCache, readQuotaCache } from "./quota.ts"
 import { readJsonFresh } from "./file-memo.ts"
 import { dataFile } from "../paths.ts"
+import { TOKEN_SOURCE } from "../token-file.ts"
 
 type Binding = { source: string; boundAt: number; lastSeen: number }
 
@@ -409,12 +410,12 @@ export function resolveSessionCredentials(
     })
   }
 
+  const creds = refreshIfNeeded(account, 60_000, replacementView(sessionId))
+  // An unusable token file leaves nothing to send.
+  if (account.source === TOKEN_SOURCE) return creds
   // A replacement obeys what this session declined or opted into. With none,
   // the account's own token goes back and the caller refuses an expired one.
-  return (
-    refreshIfNeeded(account, 60_000, replacementView(sessionId)) ??
-    account.credentials
-  )
+  return creds ?? account.credentials
 }
 
 /** What a stand-in may spend for this session. */

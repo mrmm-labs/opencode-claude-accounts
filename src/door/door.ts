@@ -62,6 +62,7 @@ import {
   parseRunMinutes,
   type AccountPolicy,
 } from "./policy.ts"
+import { TOKEN_SOURCE } from "../token-file.ts"
 
 export type DoorOptions = {
   /** Where calls go. */
@@ -289,7 +290,8 @@ export function openDoor(options: DoorOptions = {}): Door {
     }
     readAt = now()
     try {
-      known = accounts()
+      // A mounted token is not lent: the door would hold it after its file went.
+      known = accounts().filter((k) => k.source !== TOKEN_SOURCE)
     } catch {
       // A locked or slow Keychain: the logins already read stay in use.
       log("door_logins_unreadable")
