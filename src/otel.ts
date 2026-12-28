@@ -38,7 +38,9 @@ export function readHeadersFile(path: string): {
 } {
   try {
     if (statSync(path).mode & 0o077)
-      return { problem: `${path} is readable by group or others; chmod 600 it` }
+      return {
+        problem: `${path} is readable by group or others; chmod 600 it`,
+      }
     const headers: Record<string, string> = {}
     const pairs = readFileSync(path, "utf8").split(/[,\n]/)
     for (const [i, pair] of pairs.entries()) {
@@ -144,6 +146,37 @@ export function spanError(e: unknown, text: boolean | undefined): string {
 }
 
 /**
+ * Resource attributes of everything this process sends: the service name plus the pairs of
+ * $OTEL_RESOURCE_ATTRIBUTES (`host.name=mac,agent.role=interactive`, values percent-encoded), so a
+ * collector can tell sources apart. As the OpenTelemetry spec asks, a malformed value is ignored
+ * as a whole. `service.name` in it is ignored: the config sets that one.
+ */
+export function resourceAttributes(
+  serviceName: string,
+  env: string | undefined = process.env.OTEL_RESOURCE_ATTRIBUTES,
+): { key: string; value: { stringValue: string } }[] {
+  const attrs = new Map<string, string>()
+  try {
+    for (const pair of (env ?? "").split(",")) {
+      if (!pair.trim()) continue
+      const at = pair.indexOf("=")
+      const key = decodeURIComponent(pair.slice(0, Math.max(at, 0)).trim())
+      if (!key) throw new Error("no key")
+      attrs.set(key, decodeURIComponent(pair.slice(at + 1).trim()))
+    }
+  } catch {
+    attrs.clear()
+  }
+  attrs.delete("service.name")
+  return [["service.name", serviceName], ...attrs].map(
+    ([key, stringValue]) => ({
+      key,
+      value: { stringValue },
+    }),
+  )
+}
+
+/**
  * The OTLP/JSON body for a batch of spans, one resource per service. With a valid
  * $TRACEPARENT every span joins that trace and a span with no parent hangs under its span.
  */
@@ -161,7 +194,7 @@ export function encode(
   return {
     resourceSpans: [...byService].map(([name, group]) => ({
       resource: {
-        attributes: [{ key: "service.name", value: { stringValue: name } }],
+        attributes: resourceAttributes(name),
       },
       scopeSpans: [
         {

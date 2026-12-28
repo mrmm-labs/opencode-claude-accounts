@@ -1461,6 +1461,8 @@ kind of its error (`timeout`, `refused`, `aborted`, `not_found`, `exit <code>` o
 `error`). `otel.errorText: true` sends the first 120 characters of the error instead,
 which can quote a command or a path. `otel.serviceName` replaces `opencode` in every service name and goes in front
 of `mcp/<server>` and `anthropic`, so two installs on one collector can be told apart.
+The pairs of `OTEL_RESOURCE_ATTRIBUTES` (`host.name=mac,agent.role=interactive`) are sent with every span and
+metric, so a collector can also group by machine or role. All of them are sent: put no secret or personal name there.
 Spans never carry tool arguments, tool output or
 message text, which can hold secrets. Calls an agent makes from inside a code
 tool show as that one tool's span. Spans are posted every 2 s. The names of model and tool spans follow the
