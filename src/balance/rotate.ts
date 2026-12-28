@@ -135,9 +135,15 @@ export function standInAllowed(
     if (!creds) return source === pin
     return !!creds.accessToken && creds.expiresAt <= nowMs
   })
-  if (!ranOut) return true
-  const others = accounts.map((a) => a.source).filter((s) => s !== serving)
-  return replacementFor(new Set(others), view) === serving
+  return !ranOut || balancerAllows(serving, view)
+}
+
+/** Whether the balancer would choose `source` if it were the only one left. */
+export function balancerAllows(source: string, view: ReplacementView): boolean {
+  const others = listAccounts()
+    .map((a) => a.source)
+    .filter((s) => s !== source)
+  return replacementFor(new Set(others), view) === source
 }
 
 /**

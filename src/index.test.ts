@@ -2673,6 +2673,92 @@ describe("quota attribution — the account that served, not the one now active"
         }
       })
 
+  it("keeps a rotated retry off credits the session declined", async () => {
+    const originalHome = process.env.HOME
+    const originalFetch = globalThis.fetch
+    const originalSetTimeout = globalThis.setTimeout
+    const tempHome = await mkdtemp(join(tmpdir(), "claude-rotated-"))
+    process.env.HOME = tempHome
+    globalThis.setTimeout = (() => ({
+      unref() {},
+    })) as unknown as typeof setTimeout
+
+    try {
+      const now = Math.floor(Date.now() / 1000)
+      const file = join(tempHome, ".config/opencode/claude-auth.jsonc")
+      const data = join(tempHome, ".local/share/opencode/claude-auth")
+      await mkdir(dirname(file), { recursive: true })
+      await mkdir(data, { recursive: true })
+      await writeFile(
+        file,
+        JSON.stringify({ quotaProbe: false, autoSwitch: true }),
+      )
+      await writeFile(
+        join(data, "credit-denials.json"),
+        JSON.stringify({ s: Date.now() }),
+      )
+      await writeFile(
+        join(data, "quota.json"),
+        JSON.stringify({
+          "acct-b": {
+            observedAt: now,
+            fiveHour: { utilization: 1, resetsAt: now + 3600 },
+            extra: { enabled: true, capReached: false },
+          },
+        }),
+      )
+      const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+        aExpiresAt: Date.now() + 8 * 60 * 60_000,
+        bExpiresAt: Date.now() + 8 * 60 * 60_000,
+        bRefreshResult: "success",
+      })
+      const mod = helpersModule as unknown as {
+        default: (i: never) => Promise<unknown>
+      }
+      const tokens: string[] = []
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        tokens.push(new Headers(init?.headers).get("authorization")!)
+        return new Response("rate limited", {
+          status: 429,
+          headers: {
+            "retry-after": "3600",
+            "anthropic-ratelimit-unified-5h-status": "rejected",
+            "anthropic-ratelimit-unified-5h-utilization": "1",
+            "anthropic-ratelimit-unified-5h-reset": String(now + 3600),
+          },
+        })
+      }) as typeof fetch
+
+      const plugin = await mod.default({} as never)
+      const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typed.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+      tokens.length = 0
+      const response = await authConfig.fetch(
+        "https://api.anthropic.com/v1/messages",
+        {
+          method: "POST",
+          headers: { "x-claude-auth-session": "s" },
+          body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
+        },
+      )
+      assert.equal(response.status, 429)
+      assert.deepEqual(tokens, ["Bearer token-a"])
+    } finally {
+      globalThis.setTimeout = originalSetTimeout
+      globalThis.fetch = originalFetch
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  })
+
   it("does not run the CLI again right after it failed", async () => {
     const originalPath = process.env.PATH
     const bin = await mkdtemp(join(tmpdir(), "opencode-claude-auth-cli-"))
