@@ -55,7 +55,7 @@ import {
 } from "../dist/balance/index.js"
 import { spentBanner } from "../dist/tui/spent.js"
 import { dataFile } from "../dist/paths.js"
-import { MODELS, modelRows, readSteps } from "../dist/models.js"
+import { MODELS, modelRows, readSteps, unaskedSteps } from "../dist/models.js"
 import { awRows } from "../dist/tui/aw.js"
 import { capacityRow } from "../dist/tui/capacity.js"
 import { cachedCapacity } from "../dist/tui/capacity-data.js"
@@ -268,6 +268,18 @@ const sectionText = (sec: { title: string; note?: string; rows: Row[] }) =>
     .join("\n")
 
 const tui: TuiPlugin = async (api: TuiPluginApi) => {
+  // The server half cannot toast on OpenCode 2, so this half reads the record.
+  let noticed = new Date().toISOString()
+  setInterval(() => {
+    for (const s of unaskedSteps(readSteps(), noticed)) {
+      noticed = s.at
+      api.ui.toast({
+        variant: "warning",
+        title: "Model step up, not asked",
+        message: `${s.agent} now runs on ${s.model} after two failed checks: ${s.failedRuns?.join(", ")}`,
+      })
+    }
+  }, 5_000).unref?.()
   // refreshAccountsList(), not listAccounts(): the latter returns the list
   // already in memory, and this is a different process from the plugin that
   // fills it, so it is always empty here. That is what made the chip invisible

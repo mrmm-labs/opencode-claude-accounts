@@ -7,6 +7,7 @@ import { describe, it } from "node:test"
 import { modelLiteral } from "./config-edit.ts"
 import {
   includedSpent,
+  unaskedSteps,
   isStepUp,
   modelRows,
   pinsFor,
@@ -101,5 +102,31 @@ describe("models", () => {
       readSteps(path),
     )
     assert.equal(rows.at(-1)?.category, "Steps up")
+  })
+
+  it("counts any change from a model with no known price as a step up", () => {
+    assert.equal(isStepUp("claude-unlisted-9", "claude-haiku-5-5"), true)
+    const rows = modelRows(
+      {
+        agentModels: { general: "claude-unlisted-9" },
+        quickTaskModels: {},
+      },
+      [],
+      [],
+    )
+    assert.match(rows[0]!.description, /no known price/)
+  })
+
+  it("picks out the new steps up nobody was asked about", () => {
+    const step = { session: "s", agent: "a", model: "m", reason: "r", up: true }
+    const steps = [
+      { ...step, at: "2026-01-01", how: "two failed checks" as const },
+      { ...step, at: "2026-01-03", how: "two failed checks" as const },
+      { ...step, at: "2026-01-04", how: "user approved" as const },
+    ]
+    assert.deepEqual(
+      unaskedSteps(steps, "2026-01-02").map((s) => s.at),
+      ["2026-01-03"],
+    )
   })
 })

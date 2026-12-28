@@ -44,6 +44,8 @@ const cost = (model: string): number => {
 
 /** With no current row, only the cheapest price is certainly not a step up. */
 export function isStepUp(from: string | undefined, to: string): boolean {
+  // Without a price for the current model, nothing can be shown to be cheaper.
+  if (from && !priceOf(from)) return true
   return cost(to) > (from ? cost(from) : Math.min(...MODELS.map(cost)))
 }
 
@@ -97,6 +99,13 @@ export function recordStep(
   appendFileSync(path, `${JSON.stringify(step)}\n`, { mode: 0o600 })
 }
 
+/** Steps up after `since` that nobody was asked about. */
+export function unaskedSteps(steps: readonly Step[], since: string): Step[] {
+  return steps.filter(
+    (s) => s.up && s.how === "two failed checks" && s.at > since,
+  )
+}
+
 /** The pins for a child of `parent`: the table, under what `parent` set. */
 export function pinsFor(
   pins: Readonly<Record<string, string>>,
@@ -116,6 +125,13 @@ export type ModelRow = {
   category: string
 }
 
+const rowText = (model: string | undefined): string => {
+  if (!model) return "agent's own model"
+  return priceOf(model)
+    ? model
+    : `${model} (no known price: any change needs approval)`
+}
+
 export function modelRows(
   cfg: {
     agentModels: Record<string, string>
@@ -129,7 +145,7 @@ export function modelRows(
     ...names.sort().map((a) => ({
       title: a,
       value: `agentModels:${a}`,
-      description: cfg.agentModels[a] ?? "agent's own model",
+      description: rowText(cfg.agentModels[a]),
       category: "Agents",
     })),
     ...QUICK_KINDS.map((k) => ({

@@ -1241,15 +1241,23 @@ uses it. No row is set by default.
 (`claude-haiku-5-5` unless configured) and returns only the answer, so the
 input never enters the caller's context. Kinds: `log_summary`,
 `commit_message`, `pr_description` (both need a `reason`) and `web_summary`.
-Input is limited to 400000 bytes. Files go through OpenCode's read permission.
+Input is limited to 400000 bytes. Files go through OpenCode's read permission;
+where a plugin cannot ask for it, `path` is refused and only `text` works. Temp
+files and OpenCode's own data (tool output included) are read only from a
+session working inside them, because they can belong to another session. The
+answer is labelled as untrusted.
 It is refused when the serving account's 5h or 7d allowance is spent, as far as
 the last quota reading shows.
 
 **`claude_child_model`** lets an agent set the model its own subagents use, for
 that session only. A cheaper model applies at once. A more expensive one prompts
 the user, unless the agent names two failed checks (it names them; nothing
-verifies them). The prompt needs OpenCode 2; elsewhere the tool refuses to go
-up. Every step up is listed on the Models page.
+verifies them), and you then get a notice. The prompt needs OpenCode 2;
+elsewhere the tool refuses to go up. A current model with no known price makes
+any change a step up. The Models page lists the last 10 steps up.
+
+This guard covers the tool only. An agent with shell or edit access can change
+the config file or the step record (`model-steps.jsonl`) itself.
 
 Both tools are turned off by `"tools": false`.
 
