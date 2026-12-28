@@ -19,6 +19,7 @@ import {
   balancerAllows,
   selectionRecovery,
   noteRejection,
+  pinOf,
   spentRetryNow,
   clearSpentSince,
   noteSuccess,
@@ -85,6 +86,8 @@ import {
   getMaxRetryDelayMs,
 } from "./request.ts"
 import { pinAgentModel, prepareBody } from "./request-body.ts"
+import { pinsFor, QUICK_AGENT } from "./models.ts"
+import type { QuickFetch } from "./quick-task.ts"
 import { trimPrompt } from "./prompt-trim.ts"
 import { newHookStats, runBefore, runResponse } from "./hooks.ts"
 import { spawnWarning } from "./ui/capacity-warn.ts"
@@ -278,6 +281,9 @@ export async function withSpentRetry(
 
 const NO_CREDIT =
   "Nothing was sent: paid credit is off and no allowed account has allowance left."
+
+const QUICK_REFUSED =
+  "quick_task refused: nothing was sent, no allowed account has allowance left and quick_task does not spend paid credit."
 
 // Server-side context editing is disabled for the rest of the process once the
 // API rejects it, so a run on a model or account that lacks the beta recovers
@@ -514,7 +520,7 @@ const plugin: PluginWithOptions = async (
       maybeRotate("startup", { force: true })
     }
 
-    const initialCreds = getCachedCredentials()
+    const initialCreds = getCachedCredentials({})
     if (initialCreds) {
       syncAuthJson(initialCreds)
     } else {
@@ -681,6 +687,7 @@ const plugin: PluginWithOptions = async (
         const creds = refreshIfNeeded(
           undefined,
           getConfig().refreshBeforeExpiry,
+          {},
         )
         if (creds) {
           syncAuthJson(creds)
@@ -749,9 +756,24 @@ const plugin: PluginWithOptions = async (
   // runs once, at init, and a failure to load costs the tools rather than the
   // plugin.
   let registeredTools: Record<string, unknown> | undefined
+  // quick_task sends through the loader's fetch, so it is balanced like any other request.
+  let ownFetch: QuickFetch | undefined
   if (getConfig().tools) {
     try {
-      registeredTools = (await import("./ui/tools.ts")).claudeAccountsTools
+      registeredTools = {
+        ...(await import("./ui/tools.ts")).claudeAccountsTools,
+        ...(await (
+          await import("./ui/model-tools.ts")
+        ).modelTools({
+          fetch: () => ownFetch,
+          agents: async () => {
+            const res = (await (
+              client as unknown as { app: { agents(): Promise<unknown> } }
+            ).app.agents()) as { data?: Array<{ id?: string; name: string }> }
+            return (res.data ?? []).map((a) => a.id ?? a.name)
+          },
+        })),
+      }
       log("tools_registered", { names: Object.keys(registeredTools) })
     } catch (err) {
       log("tools_register_failed", {
@@ -956,7 +978,7 @@ const plugin: PluginWithOptions = async (
           modelCount: Object.keys(provider.models).length,
         })
 
-        return {
+        const loaded = {
           apiKey: "",
           baseURL: "https://api.anthropic.com/v1",
           async fetch(input: RequestInfo | URL, init?: RequestInit) {
@@ -973,10 +995,15 @@ const plugin: PluginWithOptions = async (
             const ocSessionId = new Headers(
               (init?.headers ?? {}) as HeadersInit,
             ).get(SESSION_HEADER)
+            const agent = new Headers((init?.headers ?? {}) as HeadersInit).get(
+              AGENT_HEADER,
+            )
+            // What this request may spend; read again at every use.
+            const spending = () => replacementView(ocSessionId, agent)
             let sessionCreds: ClaudeCredentials | null = null
             if (ocSessionId && getConfig().bindBy === "session") {
               try {
-                sessionCreds = resolveSessionCredentials(ocSessionId)
+                sessionCreds = resolveSessionCredentials(ocSessionId, agent)
               } catch (err) {
                 log("session_bind_failed", {
                   sessionId: ocSessionId,
@@ -985,8 +1012,7 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            let latest =
-              sessionCreds ?? getCachedCredentials(replacementView(ocSessionId))
+            let latest = sessionCreds ?? getCachedCredentials(spending())
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -1024,7 +1050,7 @@ const plugin: PluginWithOptions = async (
               const plan = spentRetryNow()
               const { response } = await withSpentRetry(upstream, {
                 ...plan,
-                message: `${NO_CREDIT} ${plan.message}`,
+                message: `${agent === QUICK_AGENT ? QUICK_REFUSED : NO_CREDIT} ${plan.message}`,
               })
               refusals.add(response)
               return response
@@ -1041,10 +1067,10 @@ const plugin: PluginWithOptions = async (
                     getActiveAccount()?.source ?? null,
                     skippedDefault,
                   ],
-                  replacementView(ocSessionId),
+                  spending(),
                 ))
             ) {
-              if (waitingForReset(replacementView(ocSessionId))) return refuse()
+              if (waitingForReset(spending())) return refuse()
               log("fetch_no_credentials", { modelId: "unknown" })
               throw new Error(
                 tokenFileConfigured()
@@ -1055,13 +1081,20 @@ const plugin: PluginWithOptions = async (
 
             // Paid credit off is a hard stop: move to an allowed account with
             // allowance left, or send nothing.
-            const view = replacementView(ocSessionId)
+            const view = spending()
             if (wouldCharge(servingSource, view)) {
+              // Only a quick_task gets here on a pin, and it does not move off one.
+              const pinned =
+                pinOf(loadPersistedAccountSource()) === servingSource
               // Each account is tried once, until one has a working login.
               const tried = spentSources()
-              let next: string | null
+              let next: string | null = null
               let creds: ClaudeCredentials | null = null
-              while (!creds && (next = replacementFor(tried, view))) {
+              while (
+                !pinned &&
+                !creds &&
+                (next = replacementFor(tried, view))
+              ) {
                 tried.add(next)
                 const account = listAccounts().find((a) => a.source === next)
                 const got = account && refreshIfNeeded(account, 60_000, null)
@@ -1085,13 +1118,13 @@ const plugin: PluginWithOptions = async (
                 parsedBody = JSON.parse(bodyStr)
               } catch {}
             }
-            const agent = new Headers((init?.headers ?? {}) as HeadersInit).get(
-              AGENT_HEADER,
-            )
             const pinnedFrom = pinAgentModel(
               parsedBody,
               agent,
-              getConfig().agentModels,
+              pinsFor(
+                getConfig().agentModels,
+                ocSessionId ? tracer.meta.get(ocSessionId)?.parent : undefined,
+              ),
             )
             if (pinnedFrom) {
               steps.push("agent-model")
@@ -1274,8 +1307,7 @@ const plugin: PluginWithOptions = async (
                 { ...requestInit, body: sendBody, headers: wire(sendHeaders) },
                 undefined,
                 async (url, attempt) => {
-                  const charges = () =>
-                    wouldCharge(servingSource, replacementView(ocSessionId))
+                  const charges = () => wouldCharge(servingSource, spending())
                   if (charges()) return refuse()
                   const res = await fetch(url, attempt)
                   const quota = parseQuotaHeaders(res.headers)
@@ -1499,7 +1531,7 @@ const plugin: PluginWithOptions = async (
               const refusedSource = servingSource
               const rotated = noteRejection(refusedSource, response.headers)
               const rotatedCreds = rotated
-                ? getCachedCredentials(replacementView(ocSessionId))
+                ? getCachedCredentials(spending())
                 : null
               const owner =
                 rotatedCreds &&
@@ -1511,7 +1543,7 @@ const plugin: PluginWithOptions = async (
                 rotatedCreds.accessToken !== token &&
                 rotatedCreds.expiresAt > Date.now() &&
                 owner &&
-                balancerAllows(owner, replacementView(ocSessionId))
+                balancerAllows(owner, spending())
               ) {
                 servingSource = owner
                 token = rotatedCreds.accessToken
@@ -1856,6 +1888,8 @@ const plugin: PluginWithOptions = async (
             return response
           },
         }
+        ownFetch = loaded.fetch
+        return loaded
       },
       // OpenCode stores what a connect dialog returns.
       methods: tokenFileConfigured()
@@ -1993,7 +2027,7 @@ const plugin: PluginWithOptions = async (
 
                   const active =
                     getActiveAccount() ?? latestAccounts[0] ?? accounts[0]
-                  const creds = getCachedCredentials() ?? active.credentials
+                  const creds = getCachedCredentials({}) ?? active.credentials
                   syncAuthJson(creds)
 
                   const cfgNow = getConfig()
@@ -2040,7 +2074,7 @@ const plugin: PluginWithOptions = async (
                   accounts[0]
 
                 setActiveAccountSource(chosen.source)
-                const creds = getCachedCredentials() ?? chosen.credentials
+                const creds = getCachedCredentials({}) ?? chosen.credentials
 
                 syncAuthJson(creds)
 

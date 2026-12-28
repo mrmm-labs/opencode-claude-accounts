@@ -1014,17 +1014,17 @@ types matching nothing that runs.
 
 ## Troubleshooting
 
-| Problem                                             | Solution                                                                                                                                  |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| "Credentials not found"                             | Run `claude` to authenticate with Claude Code first                                                                                       |
-| "Keychain is locked"                                | Run `security unlock-keychain ~/Library/Keychains/login.keychain-db`                                                                      |
-| "Token expired and refresh failed"                  | The plugin runs `claude` CLI to refresh automatically. If this fails, re-authenticate manually by running `claude`                        |
-| Not working on Linux/Windows                        | Ensure `~/.claude/.credentials.json` exists (or `$CLAUDE_CONFIG_DIR/.credentials.json` if that env var is set). Run `claude` to create it |
-| Keychain access denied                              | Grant access when macOS prompts you                                                                                                       |
-| Keychain read timed out                             | Restart Keychain Access (can happen on macOS Tahoe)                                                                                       |
-| "Credentials are unavailable or expired"            | Run `claude` to refresh your Claude Code credentials                                                                                      |
-| "Extra usage is required for long context requests" | Your conversation exceeded 200k tokens. See [Long context (1M)](#long-context-1m) below                                                   |
-| Plugin not updating to latest version               | Delete the cached package: `rm -rf ~/.cache/opencode/packages/opencode-claude-accounts@latest/` then restart OpenCode                     |
+| Problem                                             | Solution                                                                                                                                        |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Credentials not found"                             | Run `claude` to authenticate with Claude Code first                                                                                             |
+| "Keychain is locked"                                | Run `security unlock-keychain ~/Library/Keychains/login.keychain-db`                                                                            |
+| "Token expired and refresh failed"                  | The plugin refreshes it itself, then through the `claude` CLI for a session that may spend paid credit. Otherwise run `claude` to sign in again |
+| Not working on Linux/Windows                        | Ensure `~/.claude/.credentials.json` exists (or `$CLAUDE_CONFIG_DIR/.credentials.json` if that env var is set). Run `claude` to create it       |
+| Keychain access denied                              | Grant access when macOS prompts you                                                                                                             |
+| Keychain read timed out                             | Restart Keychain Access (can happen on macOS Tahoe)                                                                                             |
+| "Credentials are unavailable or expired"            | Run `claude` to refresh your Claude Code credentials                                                                                            |
+| "Extra usage is required for long context requests" | Your conversation exceeded 200k tokens. See [Long context (1M)](#long-context-1m) below                                                         |
+| Plugin not updating to latest version               | Delete the cached package: `rm -rf ~/.cache/opencode/packages/opencode-claude-accounts@latest/` then restart OpenCode                           |
 
 ### Diagnostic logging
 
@@ -1124,6 +1124,7 @@ true, because ten keys had previously drifted into being file-only.
 | `capacityWarn`           | `CLAUDE_AUTH_CAPACITY_WARN`                   |
 | `contextLimit`           | `CLAUDE_AUTH_CONTEXT_LIMIT`                   |
 | `agentModels`            | `CLAUDE_AUTH_AGENT_MODELS` (JSON)             |
+| `quickTaskModels`        | `CLAUDE_AUTH_QUICK_TASK_MODELS` (JSON)        |
 | `promptSections`         | `CLAUDE_AUTH_PROMPT_SECTIONS` (JSON)          |
 | `promptTrim`             | `CLAUDE_AUTH_PROMPT_TRIM` (JSON)              |
 | `volatileSystemPrefixes` | `CLAUDE_AUTH_VOLATILE_SYSTEM_PREFIXES` (JSON) |
@@ -1237,6 +1238,44 @@ model, rewritten on the request that goes out, so the pin cannot be skipped:
 
 Each rewrite is logged as `agent_model_pinned`. OpenCode's own cost figures
 still use the model it chose, not the one sent.
+
+## Model per task
+
+The **Claude › Models › Model per task** palette command lists one row per
+agent and one per `quick_task` kind. Picking a model writes it to `agentModels`
+or `quickTaskModels` in the global config, comments kept, and the next request
+uses it. No row is set by default.
+
+```jsonc
+// ~/.config/opencode/claude-auth.jsonc
+{
+  "quickTaskModels": { "log_summary": "claude-haiku-4-5" },
+}
+```
+
+**`quick_task`** reads one file or text with a small model
+(`claude-haiku-5-5` unless configured) and returns only the answer, so the
+input never enters the caller's context. Kinds: `log_summary`,
+`commit_message`, `pr_description` (both need a `reason`) and `web_summary`.
+Input is limited to 400000 bytes. Files go through OpenCode's read permission;
+where a plugin cannot ask for it, `path` is refused and only `text` works. Temp
+files and OpenCode's own data (tool output included) are read only from a
+session working inside them, because they can belong to another session. The
+answer is labelled as untrusted.
+It is refused when the serving account's 5h or 7d allowance is spent, as far as
+the last quota reading shows.
+
+**`claude_child_model`** lets an agent set the model its own subagents use, for
+that session only. A cheaper model applies at once. A more expensive one always
+prompts the user; there is no automatic exception, because nothing the plugin
+can read proves that a check failed. The prompt needs OpenCode 2; elsewhere the
+tool refuses to go up. A current model with no known price makes any change a
+step up. The Models page lists the last 10 steps up.
+
+This guard covers the tool only. An agent with shell or edit access can change
+the config file or the step record (`model-steps.jsonl`) itself.
+
+Both tools are turned off by `"tools": false`.
 
 ## Trimming the prompt for subagents
 
@@ -1487,7 +1526,7 @@ export ANTHROPIC_CLI_VERSION=2.2.0
 - Syncs credentials to `auth.json` on startup and every 5 minutes as a fallback (sync never triggers refresh; refresh is lazy, only on API requests)
 - On Windows, writes to both `%USERPROFILE%\.local\share\opencode\auth.json` and `%LOCALAPPDATA%\opencode\auth.json`
 - Retries API requests on 429 (rate limit) and 529 (overloaded) with exponential backoff, respecting `retry-after` headers
-- When a token is within 60 seconds of expiry, refreshes directly via `POST https://claude.ai/v1/oauth/token` (no LLM tokens consumed). Falls back to `claude` CLI if the direct refresh fails. New tokens are written back to Keychain (macOS) or credentials file (Linux/Windows) to keep stored credentials in sync with rotated refresh tokens
+- When a token is within 60 seconds of expiry, refreshes directly via `POST https://claude.ai/v1/oauth/token` (no LLM tokens consumed). Falls back to `claude` CLI if the direct refresh fails. That CLI run sends a model request, so it happens only for a session that may spend paid credit, whatever the quota says. Start-up, sign-in, probes, timers, `quick_task` and sessions with paid credit off never start it. New tokens are written back to Keychain (macOS) or credentials file (Linux/Windows) to keep stored credentials in sync with rotated refresh tokens
 - If credentials aren't OAuth-based, the auth loader returns `{}` and falls through to API key auth
 - If credentials are unavailable or unreadable, the plugin disables itself and OpenCode continues without Claude auth
 

@@ -4,18 +4,11 @@
  * every cost figure quietly wrong.
  */
 import { pathToFileURL } from "node:url"
+import { MODELS } from "../src/models.ts"
 import { priceOf, PRICES_SOURCE } from "../src/prices.ts"
 
 /** Models that must be on the page; a renamed or removed one needs a look. */
-const IN_USE = [
-  "claude-fable-5-2",
-  "claude-opus-5-6",
-  "claude-opus-5-5",
-  "claude-sonnet-5-6",
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5",
-  "claude-haiku-4-5",
-]
+const IN_USE = MODELS
 
 const HEADER = [
   "Model",

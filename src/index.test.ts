@@ -12,6 +12,8 @@ import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
 import { before, describe, it } from "node:test"
 import { pathToFileURL } from "node:url"
+import { modelLiteral, setJsoncValue } from "./config-edit.ts"
+import { recordStep } from "./models.ts"
 
 interface ClaudeCredentials {
   accessToken: string
@@ -1168,6 +1170,93 @@ export function buildAccountLabels(c) { return c.map(() => "Account 1") }
     } finally {
       globalThis.fetch = originalFetch
       console.warn = originalWarn
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  })
+
+  it("does not renew a spent account through the CLI when a quick_task finishes a timed-out start-up", async () => {
+    const originalHome = process.env.HOME
+    const originalPath = process.env.PATH
+    const originalFetch = globalThis.fetch
+    const originalWarn = console.warn
+    const home = await mkdtemp(join(tmpdir(), "opencode-claude-auth-late-"))
+    process.env.HOME = home
+    process.env.PATH = home // only the stand-in `claude` below
+    console.warn = () => {}
+
+    try {
+      const data = join(home, ".local/share/opencode/claude-auth")
+      await mkdir(data, { recursive: true })
+      await writeFile(
+        join(data, "quota.json"),
+        JSON.stringify({
+          "Claude Code-credentials": {
+            observedAt: Math.floor(Date.now() / 1000),
+            fiveHour: {
+              utilization: 1,
+              resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        }),
+      )
+      const cli = join(home, "cli-runs")
+      await writeFile(
+        join(home, "claude"),
+        `#!/bin/sh\n[ "$1" = --version ] || echo x >> "${cli}"\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      const tempDir = await mkdtemp(
+        join(tmpdir(), "opencode-claude-auth-slow-"),
+      )
+      await copySourceFiles(tempDir)
+      await writeFile(
+        join(tempDir, "keychain.ts"),
+        `import { KeychainTimeoutError } from "./keychain-timeouts.ts"
+let reads = 0
+const credentials = { accessToken: "old", refreshToken: "", expiresAt: 1 }
+export const PRIMARY_SERVICE = "Claude Code-credentials"
+export function readAllClaudeAccounts() {
+  if (++reads <= 4) throw new KeychainTimeoutError(PRIMARY_SERVICE)
+  return [{ label: "Account 1", source: PRIMARY_SERVICE, credentials }]
+}
+export function refreshAccount() { return null }
+export function writeBackCredentials() { return true }
+export function buildAccountLabels(c) { return c.map(() => "Account 1") }
+`,
+        "utf8",
+      )
+      const module = (await import(
+        pathToFileURL(join(tempDir, "index.ts")).href
+      )) as typeof import("./index.ts")
+      globalThis.fetch = (async () => new Response("ok")) as typeof fetch
+
+      const plugin = await module.default({} as never)
+      const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typed.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+      await authConfig
+        .fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-claude-auth-session": "s",
+            "x-claude-auth-agent": "quick_task",
+          },
+          body: JSON.stringify({ model: "claude-haiku-4-5", messages: [] }),
+        })
+        .catch(() => {})
+      assert.equal(await readFile(cli, "utf8").catch(() => ""), "")
+    } finally {
+      globalThis.fetch = originalFetch
+      console.warn = originalWarn
+      process.env.PATH = originalPath
       if (typeof originalHome === "string") process.env.HOME = originalHome
       else delete process.env.HOME
     }
@@ -2864,6 +2953,7 @@ describe("quota attribution — the account that served, not the one now active"
 
   it("does not run the CLI again right after it failed", async () => {
     const originalPath = process.env.PATH
+    const originalHome = process.env.HOME
     const bin = await mkdtemp(join(tmpdir(), "opencode-claude-auth-cli-"))
     const calls = join(bin, "calls")
     await writeFile(
@@ -2872,6 +2962,7 @@ describe("quota attribution — the account that served, not the one now active"
       { mode: 0o755 },
     )
     process.env.PATH = bin
+    process.env.HOME = bin // not the machine's own config
     try {
       const { tempDir } = await loadHelpersWithMultiAccountKeychain({
         aExpiresAt: Date.now() - 1000,
@@ -2891,13 +2982,14 @@ describe("quota attribution — the account that served, not the one now active"
         },
       }
       credentials.initAccounts([account])
-      credentials.refreshIfNeeded(account)
-      credentials.refreshIfNeeded(account)
+      credentials.refreshIfNeeded(account, 60_000, { session: true })
+      credentials.refreshIfNeeded(account, 60_000, { session: true })
       // One call makes two attempts.
       const runs = (await readFile(calls, "utf8")).match(/^x -p/gm)
       assert.equal(runs?.length, 2)
     } finally {
       process.env.PATH = originalPath
+      process.env.HOME = originalHome
     }
   })
   it("does not take the primary's token for a suffixed account the CLI left stale", async () => {
@@ -2927,7 +3019,10 @@ describe("quota attribution — the account that served, not the one now active"
         },
       }
       credentials.initAccounts([account])
-      assert.equal(credentials.refreshIfNeeded(account), null)
+      assert.equal(
+        credentials.refreshIfNeeded(account, 60_000, { session: true }),
+        null,
+      )
     } finally {
       process.env.PATH = originalPath
     }
@@ -3037,7 +3132,9 @@ describe("hooks for other plugins", () => {
       fetch: (url: string, init?: RequestInit) => Promise<Response>
       sent: Sent[]
       registry: Registry
+      plugin: { event: (input: unknown) => Promise<void> }
     }) => Promise<void>,
+    seed?: () => Promise<void>,
   ): Promise<void> {
     const originalHome = process.env.HOME
     const originalFetch = globalThis.fetch
@@ -3048,6 +3145,7 @@ describe("hooks for other plugins", () => {
     ;(globalThis as Record<string, unknown>)[KEY] = registry
     const sent: Sent[] = []
     try {
+      await seed?.()
       const { helpersModule } = await loadHelpersWithCountingKeychain(
         Date.now() + 10 * 60_000,
       )
@@ -3075,7 +3173,12 @@ describe("hooks for other plugins", () => {
         }),
         { models: {} },
       )
-      await run({ fetch: authConfig.fetch, sent, registry })
+      await run({
+        fetch: authConfig.fetch,
+        sent,
+        registry,
+        plugin: plugin as never,
+      })
     } finally {
       delete (globalThis as Record<string, unknown>)[KEY]
       globalThis.fetch = originalFetch
@@ -3086,6 +3189,115 @@ describe("hooks for other plugins", () => {
 
   const ok = () => new Response("{}", { status: 200 })
   const post = (body = BODY): RequestInit => ({ method: "POST", body })
+  const as = (agent: string, session: string): RequestInit => ({
+    ...post(),
+    headers: {
+      "x-claude-auth-agent": agent,
+      "x-claude-auth-session": session,
+    },
+  })
+  const file = async (path: string, text: string) => {
+    const full = join(process.env.HOME!, path)
+    await mkdir(dirname(full), { recursive: true })
+    await writeFile(full, text, "utf8")
+  }
+
+  it("a changed model row is used by the next request, also for a child", async () => {
+    const seed = () =>
+      file(
+        ".config/opencode/claude-auth.jsonc",
+        `{ "configReloadInterval": "1ms", "agentModels": {} }`,
+      )
+    await withPlugin(
+      ok,
+      async ({ fetch, sent, plugin }) => {
+        const config = ".config/opencode/claude-auth.jsonc"
+        let text = `{ "configReloadInterval": "1ms", "agentModels": {} }`
+        const set = async (model: string) => {
+          const next = modelLiteral(text, "agentModels", "general", model, [
+            "general",
+          ])
+          assert.ok("literal" in next)
+          text = setJsoncValue(text, "agentModels", next.literal)!
+          await file(config, text)
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        const used = async (session: string) => {
+          await (await fetch(MESSAGES, as("general", session))).text()
+          return JSON.parse(sent.at(-1)!.body).model
+        }
+        await plugin.event({
+          event: {
+            type: "session.created",
+            properties: { info: { id: "child", parentID: "parent" } },
+          },
+        })
+        await set("claude-sonnet-5-5")
+        assert.equal(await used("child"), "claude-sonnet-5-5")
+        await set("claude-haiku-5-5")
+        assert.equal(await used("child"), "claude-haiku-5-5")
+        recordStep({
+          at: new Date().toISOString(),
+          session: "parent",
+          agent: "general",
+          model: "claude-opus-5-5",
+          up: true,
+          how: "user approved",
+          reason: "test",
+        })
+        assert.equal(await used("child"), "claude-opus-5-5")
+        assert.equal(await used("parent"), "claude-haiku-5-5")
+      },
+      seed,
+    )
+  })
+
+  it("refuses quick_task paid credit, and lets the main chat through", async () => {
+    await withPlugin(ok, async ({ fetch, sent }) => {
+      await file(
+        ".local/share/opencode/claude-auth/quota.json",
+        JSON.stringify({
+          "Claude Code-credentials": {
+            observedAt: Math.floor(Date.now() / 1000),
+            fiveHour: {
+              utilization: 1,
+              resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        }),
+      )
+      const res = await fetch(MESSAGES, as("quick_task", "s"))
+      assert.equal(res.status, 429)
+      assert.match(await res.text(), /does not spend paid credit/)
+      assert.equal(sent.length, 0)
+      await (await fetch(MESSAGES, as("general", "s"))).text()
+      assert.equal(sent.length, 1)
+    })
+  })
+
+  it("refuses a quick_task resend once the allowance is spent", async () => {
+    const spent = () =>
+      new Response("{}", {
+        status: 200,
+        headers: {
+          "anthropic-ratelimit-unified-5h-utilization": "1",
+          "anthropic-ratelimit-unified-5h-reset": String(
+            Math.floor(Date.now() / 1000) + 3600,
+          ),
+          "anthropic-ratelimit-unified-5h-status": "allowed",
+        },
+      })
+    await withPlugin(spent, async ({ fetch, sent, registry }) => {
+      let again = ""
+      registry.response.push(async (res: Response, ctx: any) => {
+        again = await (await ctx.resend(ctx.body)).text()
+        return res
+      })
+      await (await fetch(MESSAGES, as("quick_task", "s"))).text()
+      assert.match(again, /does not spend paid credit/)
+      assert.equal(sent.length, 1)
+    })
+  })
 
   it("a before hook's body and header changes reach fetch", async () => {
     await withPlugin(ok, async ({ fetch, sent, registry }) => {
@@ -3319,6 +3531,8 @@ describe("hooks for other plugins", () => {
     shared?: boolean
     /** A third account, only there when set. */
     c?: Reading
+    agent?: "quick_task"
+    probe?: true
   }
 
   async function sendIn(
@@ -3345,7 +3559,7 @@ describe("hooks for other plugins", () => {
       await writeFile(
         file,
         JSON.stringify({
-          quotaProbe: false,
+          quotaProbe: !!state.probe,
           ...(state.shared ? { bindBy: "none" } : {}),
           ...(state.deniedBy === "config" ? { useCredits: false } : {}),
           ...(state.mode === "preset"
@@ -3425,7 +3639,10 @@ describe("hooks for other plugins", () => {
           "https://api.anthropic.com/v1/messages",
           {
             method: "POST",
-            headers: { "x-claude-auth-session": "s" },
+            headers: {
+              "x-claude-auth-session": "s",
+              ...(state.agent ? { "x-claude-auth-agent": state.agent } : {}),
+            },
             body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
           },
         )
@@ -3457,6 +3674,29 @@ describe("hooks for other plugins", () => {
     pin: null,
     deniedBy: "config",
   }
+
+  it("does not renew another spent account through the CLI after a quick_task uses the last allowance", async () => {
+    const got = await sendIn(
+      {
+        ...quick,
+        a: "fine",
+        b: "spent7",
+        expired: "b",
+        deniedBy: "nobody",
+        probe: true,
+      },
+      () =>
+        new Response("{}", {
+          headers: {
+            "anthropic-ratelimit-unified-5h-utilization": "1",
+            "anthropic-ratelimit-unified-5h-reset": String(
+              Math.floor(Date.now() / 1000) + 3600,
+            ),
+          },
+        }),
+    )
+    assert.equal(got.cliRuns, 0, JSON.stringify(got))
+  })
 
   it("sends nothing when every allowed account is spent, and says when one is back", async () => {
     const got = await sendIn(plain)
@@ -3684,5 +3924,59 @@ describe("hooks for other plugins", () => {
       delete g.__claudeAccountsHooks
       Date.now = clock
     }
+  })
+
+  // Paid credit is on for everyone else: quick_task still never uses it.
+  const quick: State = {
+    ...plain,
+    a: "fine",
+    deniedBy: "nobody",
+    agent: "quick_task",
+  }
+  const refused = /quick_task .*does not spend paid credit/
+
+  it("does not retry a quick_task on an account a 429 reports spent", async () => {
+    const got = await sendIn(quick, () => reply(429, "spent", "1"))
+    assert.deepEqual(got.sent, ["acct-a"])
+    assert.equal(got.status, 429)
+    assert.match(got.text, refused)
+  })
+
+  it("moves a quick_task off a spent account, but never off a pin", async () => {
+    const free = { ...quick, a: "spent5" as const, b: "fine" as const }
+    assert.deepEqual((await sendIn(free)).sent, ["acct-b"])
+    const pinned = await sendIn({ ...free, pin: "acct-a" })
+    assert.deepEqual(pinned.sent, [])
+    assert.match(pinned.text, refused)
+  })
+
+  it("does not renew a spent account through the CLI for a quick_task", async () => {
+    const state: State = {
+      ...quick,
+      a: "spent5",
+      b: "spent7",
+      expired: "both",
+      // No per-session binding: the request takes the active account.
+      shared: true,
+    }
+    const paid = await sendIn({ ...state, agent: undefined })
+    assert.equal(paid.cliRuns > 0, true)
+    const got = await sendIn(state)
+    assert.equal(got.cliRuns, 0)
+    assert.deepEqual(got.sent, [])
+  })
+
+  it("does not renew a session's spent account through the CLI for a quick_task", async () => {
+    const state: State = {
+      ...quick,
+      a: "spent5",
+      b: "spent7",
+      expired: "both",
+    }
+    const paid = await sendIn({ ...state, agent: undefined })
+    assert.equal(paid.cliRuns > 0, true, JSON.stringify(paid))
+    const got = await sendIn(state)
+    assert.equal(got.cliRuns, 0, JSON.stringify(got))
+    assert.deepEqual(got.sent, [])
   })
 })

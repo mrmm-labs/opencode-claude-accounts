@@ -427,6 +427,7 @@ describe("config surface coverage", () => {
     contextEditing: '{"trigger":120000,"keep":4}',
     weights: '{"Acme 1":3}',
     accountNames: '{"Acme 1":"Team 1"}',
+    quickTaskModels: '{"log_summary":"claude-haiku-4-5"}',
     agentModels: '{"general":"claude-sonnet-5-5"}',
     promptSections: '["Instructions from: ","MODE ACTIVE"]',
     promptTrim: '{"*":["MODE ACTIVE"],"build":[]}',
@@ -604,5 +605,20 @@ describe("agentModels", () => {
       { general: "claude-sonnet-5-5", "reviewer-ui": "claude-sonnet-5-5" },
     )
     assert.deepEqual(DEFAULT_CONFIG.agentModels, {})
+  })
+})
+
+describe("quickTaskModels", () => {
+  it("drops unknown kinds and models", () => {
+    assert.deepEqual(
+      sanitize({
+        quickTaskModels: {
+          log_summary: "anthropic/claude-haiku-4-5",
+          commit_message: "claude-sonet-5-5",
+          translate: "claude-haiku-4-5",
+        },
+      }).quickTaskModels,
+      { log_summary: "claude-haiku-4-5" },
+    )
   })
 })

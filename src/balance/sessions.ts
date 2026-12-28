@@ -20,6 +20,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs"
 
 import { dirname } from "node:path"
 import { type ClaudeAuthConfig, getConfig } from "../config.ts"
+import { QUICK_AGENT } from "../models.ts"
 import {
   type ClaudeCredentials,
   getActiveAccount,
@@ -362,6 +363,7 @@ export const AGENT_HEADER = "x-claude-auth-agent"
  */
 export function resolveSessionCredentials(
   sessionId: string,
+  agent?: string | null,
 ): ClaudeCredentials | null {
   const cfg = getConfig()
   if (cfg.bindBy !== "session") return null
@@ -410,18 +412,26 @@ export function resolveSessionCredentials(
     })
   }
 
-  const creds = refreshIfNeeded(account, 60_000, replacementView(sessionId))
-  // An unusable token file leaves nothing to send.
-  if (account.source === TOKEN_SOURCE) return creds
   // A replacement obeys what this session declined or opted into. With none,
   // the account's own token goes back and the caller refuses an expired one.
+  const view = replacementView(sessionId, agent)
+  const creds = refreshIfNeeded(account, 60_000, view)
+  // An unusable token file leaves nothing to send.
+  if (account.source === TOKEN_SOURCE) return creds
   return creds ?? account.credentials
 }
 
 /** What a stand-in may spend for this session. */
-export function replacementView(sessionId: string | null): ReplacementView {
-  if (!sessionId) return {}
+export function replacementView(
+  sessionId: string | null,
+  agent?: string | null,
+): ReplacementView {
+  const view: ReplacementView =
+    agent === QUICK_AGENT ? { useCredits: false, neverPaid: true } : {}
+  if (!sessionId) return view
   return {
+    ...view,
+    session: true,
     ...(creditsDenied(sessionId) ? { useCredits: false } : {}),
     allowReserve: reserveAllowed(sessionId),
   }

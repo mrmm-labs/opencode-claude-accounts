@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 
 import { primeConfig, resetConfigCache } from "./config.ts"
 import { SESSION_HEADER } from "./balance/sessions.ts"
+import { STEP_UP_ACTION } from "./models.ts"
 import { PLUGIN_ID, setup } from "./v2.ts"
 
 type Callback = (event: Record<string, unknown>) => unknown
@@ -245,6 +246,57 @@ describe("v2 adapter", () => {
     } finally {
       resetConfigCache()
     }
+  })
+
+  it("keeps a step up asking when the rules would allow it", async () => {
+    let evaluate: ((e: { action: string; effect: string }) => void) | undefined
+    const { ctx } = fakeContext()
+    await setup(
+      {
+        ...ctx,
+        permission: {
+          assert: async () => {},
+          hook: async (_: string, cb: typeof evaluate) => {
+            evaluate = cb
+          },
+        },
+      } as never,
+      (async () => ({
+        tool: { t: { description: "", args: {}, execute: async () => "" } },
+      })) as never,
+    )
+    const rule = (action: string, effect: string) => {
+      const e = { action, effect }
+      evaluate!(e)
+      return e.effect
+    }
+    assert.equal(rule(STEP_UP_ACTION, "allow"), "ask")
+    assert.equal(rule(`${STEP_UP_ACTION}: a -> b`, "allow"), "ask")
+    assert.equal(rule(STEP_UP_ACTION, "deny"), "deny")
+    assert.equal(rule("read", "allow"), "allow")
+  })
+
+  it("offers no way to ask where an allow rule cannot be turned back", async () => {
+    let seen: Record<string, unknown> = {}
+    const { ctx, tools } = fakeContext()
+    await setup(
+      { ...ctx, permission: { assert: async () => {} } } as never,
+      (async () => ({
+        tool: {
+          t: {
+            description: "",
+            args: {},
+            execute: async (_: unknown, c: Record<string, unknown>) => {
+              seen = c
+              return ""
+            },
+          },
+        },
+      })) as never,
+    )
+    await tools.find((t) => t.name === "t")!.execute({}, { sessionID: "s" })
+    assert.equal(typeof seen.ask, "function")
+    assert.equal(seen.askUser, undefined)
   })
 
   it("has a stable id", () => {

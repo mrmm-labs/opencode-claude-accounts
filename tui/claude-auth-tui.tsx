@@ -31,6 +31,7 @@ import { setupV2 } from "./v2-adapter.tsx"
 import {
   closeSync,
   fstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readSync,
@@ -55,6 +56,7 @@ import {
 } from "../dist/balance/index.js"
 import { spentBanner } from "../dist/tui/spent.js"
 import { dataFile } from "../dist/paths.js"
+import { MODELS, modelRows, readSteps } from "../dist/models.js"
 import { awRows } from "../dist/tui/aw.js"
 import { capacityRow } from "../dist/tui/capacity.js"
 import { cachedCapacity } from "../dist/tui/capacity-data.js"
@@ -168,6 +170,9 @@ import {
   optionsFor,
   setJsoncValue,
   validateValue,
+  modelLiteral,
+  editTarget,
+  type ModelKey,
 } from "../dist/config-edit.js"
 import {
   buildPickerOptions,
@@ -365,9 +370,8 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
   // trip would delete every one. Temp file then rename, so a crash
   // cannot leave half a config where a whole one was.
   const writeSetting = (key: string, literal: string) => {
-    const configFile = candidatePaths()[0]!
     try {
-      const before = readFileSync(configFile, "utf8")
+      const { path: configFile, text: before } = editTarget(candidatePaths())
       const after = setJsoncValue(before, key, literal)
       if (!after) {
         api.ui.toast({
@@ -377,6 +381,7 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
         })
         return
       }
+      mkdirSync(dirname(configFile), { recursive: true })
       const tmp = `${configFile}.tmp-${process.pid}`
       writeFileSync(tmp, after, "utf8")
       renameSync(tmp, configFile)
@@ -1955,6 +1960,63 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
           }
 
           openList()
+        },
+      },
+      {
+        name: "claude-auth.models",
+        title: paletteTitle("Models", "Model per task"),
+        category: "Claude Auth",
+        namespace: "palette",
+        async run() {
+          let agents: string[] = []
+          try {
+            const res = (await (
+              api.client as unknown as { app: { agents(): Promise<unknown> } }
+            ).app.agents()) as { data?: { id?: string; name: string }[] }
+            agents = (res.data ?? []).map((a) => a.id ?? a.name)
+          } catch {
+            api.ui.toast({
+              variant: "warning",
+              title: "Models",
+              message: "Could not list agents; showing configured rows only.",
+            })
+          }
+          const pick = (key: ModelKey, name: string) =>
+            api.ui.dialog.replace(() => (
+              <api.ui.DialogSelect
+                title={`Model for ${name}`}
+                options={MODELS.map((m) => ({ title: m, value: m }))}
+                onSelect={(option) => {
+                  const next = modelLiteral(
+                    editTarget(candidatePaths()).text,
+                    key,
+                    name,
+                    String(option.value),
+                    [...agents, ...Object.keys(getConfig().agentModels)],
+                  )
+                  if ("literal" in next) writeSetting(key, next.literal)
+                  else
+                    api.ui.toast({
+                      variant: "error",
+                      title: "Not changed",
+                      message: next.reason,
+                    })
+                  list()
+                }}
+              />
+            ))
+          const list = () =>
+            api.ui.dialog.replace(() => (
+              <api.ui.DialogSelect
+                title="Model per task (next request uses it)"
+                options={modelRows(getConfig(), agents, readSteps())}
+                onSelect={(row) => {
+                  const [key, name] = String(row.value).split(/:(.*)/)
+                  if (name) pick(key as ModelKey, name)
+                }}
+              />
+            ))
+          list()
         },
       },
       {
