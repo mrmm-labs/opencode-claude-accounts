@@ -535,7 +535,13 @@ export function refreshViaOAuth(
   return null
 }
 
-function refreshViaCli(configDir?: string, requireConfigDir = false): boolean {
+// The CLI names its Keychain entry after CLAUDE_CONFIG_DIR exactly as set, and
+// after nothing when it is unset: `primary` must run without it.
+function refreshViaCli(
+  configDir?: string,
+  requireConfigDir = false,
+  primary = false,
+): boolean {
   if (requireConfigDir && !configDir) {
     log("refresh_cli_skipped", {
       source: "cli",
@@ -544,11 +550,13 @@ function refreshViaCli(configDir?: string, requireConfigDir = false): boolean {
     return false
   }
 
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     TERM: "dumb",
     ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
   }
+  delete env.CLAUDE_SECURESTORAGE_CONFIG_DIR
+  if (primary) delete env.CLAUDE_CONFIG_DIR
 
   const maxAttempts = 2
   for (let i = 0; i < maxAttempts; i++) {
@@ -774,7 +782,12 @@ export function refreshIfNeeded(
   const failedRecently =
     Date.now() - (cliFailedAt.get(target.source) ?? 0) < RENEW_RETRY_MS
   const cliSucceeded =
-    !failedRecently && refreshViaCli(target.configDir, isSuffixedAccount)
+    !failedRecently &&
+    refreshViaCli(
+      target.configDir,
+      isSuffixedAccount,
+      target.source === PRIMARY_SERVICE,
+    )
   if (!cliSucceeded && !failedRecently)
     cliFailedAt.set(target.source, Date.now())
   if (!cliSucceeded) {

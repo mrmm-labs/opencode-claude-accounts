@@ -1023,6 +1023,34 @@ describe("buildAccountLabels — comment precedence", () => {
 })
 
 describe("config dir suffix — trailing slash", () => {
+  it("keeps the config folder spelled as the login was named", async () => {
+    const originalHome = process.env.HOME
+    const tempHome = await mkdtemp(join(tmpdir(), "opencode-claude-auth-home-"))
+    const workDir = join(tempHome, ".work")
+    mkdirSync(workDir, { recursive: true })
+    writeFileSync(join(workDir, ".claude.json"), "{}")
+    const source = `Claude Code-credentials-${keychainSuffixForDir(`${workDir}/`)}`
+    process.env.HOME = tempHome
+    try {
+      const { readAllClaudeAccounts } = await loadKeychainWithMockedSecurity(
+        `"svce"<blob>="${source}"`,
+        {
+          [source]: JSON.stringify({
+            claudeAiOauth: {
+              accessToken: "at",
+              refreshToken: "rt",
+              expiresAt: 1_700_000_000_001,
+            },
+          }),
+        },
+      )
+      assert.equal(readAllClaudeAccounts()[0]?.configDir, `${workDir}/`)
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME
+      else process.env.HOME = originalHome
+      rmSync(tempHome, { recursive: true, force: true })
+    }
+  })
   it("hashes the path exactly as CLAUDE_CONFIG_DIR was written", () => {
     // Verified against the live Keychain: the aliases set the value WITH a
     // trailing slash, so that is what Claude Code hashed.
