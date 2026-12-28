@@ -2656,7 +2656,14 @@ describe("quota attribution — the account that served, not the one now active"
               body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
             },
           )
-          if (sent.length === 0) {
+          if (sent.length === 0 && otherSpent) {
+            const res = await request
+            assert.equal(res.status, 429)
+            assert.match(
+              await res.text(),
+              /Nothing was sent: paid credit is off/,
+            )
+          } else if (sent.length === 0) {
             await assert.rejects(request, /No allowed Claude account/)
           } else {
             await request
@@ -3311,12 +3318,15 @@ describe("hooks for other plugins", () => {
   async function sendIn(
     state: State,
     answer: (account: string, n: number) => Response = () => new Response("{}"),
+    blockWrites = false,
   ) {
     const originalHome = process.env.HOME
     const originalFetch = globalThis.fetch
     const originalSetTimeout = globalThis.setTimeout
     const tempHome = await mkdtemp(join(tmpdir(), "claude-nocredit-"))
     process.env.HOME = tempHome
+    const originalPath = process.env.PATH
+    process.env.PATH = tempHome // no `claude` CLI to renew through
     globalThis.setTimeout = (() => ({
       unref() {},
     })) as unknown as typeof setTimeout
@@ -3354,6 +3364,8 @@ describe("hooks for other plugins", () => {
           "acct-b": reading(state.b, now),
         }),
       )
+      // The temp name taken by a directory: every later write of the cache fails.
+      if (blockWrites) await mkdir(join(data, `quota.json.tmp-${process.pid}`))
       if (state.pin) await writeFile(join(data, "selection.txt"), state.pin)
       const dead = Date.now() - 60_000
       const alive = Date.now() + 8 * 60 * 60_000
@@ -3405,6 +3417,7 @@ describe("hooks for other plugins", () => {
       return { sent, status, text }
     } finally {
       globalThis.fetch = originalFetch
+      process.env.PATH = originalPath
       globalThis.setTimeout = originalSetTimeout
       if (typeof originalHome === "string") process.env.HOME = originalHome
       else delete process.env.HOME
@@ -3571,6 +3584,25 @@ describe("hooks for other plugins", () => {
         [],
         `case ${i}: ${JSON.stringify({ state, script })}`,
       )
+    }
+  })
+
+  it("counts a spent reading the cache file would not take", async () => {
+    const got = await sendIn(
+      { ...plain, a: "fine" },
+      () => reply(429, "spent", "1"),
+      true,
+    )
+    assert.deepEqual(got.sent, ["acct-a"])
+    assert.match(got.text, /Nothing was sent: paid credit is off/)
+  })
+
+  it("names the reset when the only account left is spent", async () => {
+    for (const deniedBy of ["config", "session"] as const) {
+      const got = await sendIn({ ...plain, a: "fine", expired: "a", deniedBy })
+      assert.deepEqual(got.sent, [], deniedBy)
+      assert.equal(got.status, 429, deniedBy)
+      assert.match(got.text, /Nothing was sent: paid credit is off/, deniedBy)
     }
   })
 })

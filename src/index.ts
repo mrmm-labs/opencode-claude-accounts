@@ -14,6 +14,7 @@ import {
   replacementFor,
   spentSources,
   wouldCharge,
+  waitingForReset,
   includedSpent,
   balancerAllows,
   selectionRecovery,
@@ -1000,26 +1001,6 @@ const plugin: PluginWithOptions = async (
               ? credentialOwner(latest, requestedSource)
               : requestedSource
 
-            if (
-              !latest ||
-              latest.expiresAt <= Date.now() ||
-              (servingSource &&
-                !standInAllowed(
-                  servingSource,
-                  [
-                    requestedSource,
-                    getActiveAccount()?.source ?? null,
-                    skippedDefault,
-                  ],
-                  replacementView(ocSessionId),
-                ))
-            ) {
-              log("fetch_no_credentials", { modelId: "unknown" })
-              throw new Error(
-                "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
-              )
-            }
-
             // One refusal for every send that would charge. It keeps an upstream
             // answer's headers, so a refused 429 can still rotate the account.
             const refusals = new WeakSet<Response>()
@@ -1035,6 +1016,27 @@ const plugin: PluginWithOptions = async (
               })
               refusals.add(response)
               return response
+            }
+
+            if (
+              !latest ||
+              latest.expiresAt <= Date.now() ||
+              (servingSource &&
+                !standInAllowed(
+                  servingSource,
+                  [
+                    requestedSource,
+                    getActiveAccount()?.source ?? null,
+                    skippedDefault,
+                  ],
+                  replacementView(ocSessionId),
+                ))
+            ) {
+              if (waitingForReset(replacementView(ocSessionId))) return refuse()
+              log("fetch_no_credentials", { modelId: "unknown" })
+              throw new Error(
+                "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
+              )
             }
 
             // Paid credit off is a hard stop: move to an allowed account with
