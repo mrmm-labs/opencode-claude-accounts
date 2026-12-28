@@ -1,0 +1,59 @@
+name: Packages
+
+# Copies releases that GitHub Packages does not have yet, oldest first.
+# Called after each release; run it by hand to fill gaps.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NODE_AUTH_TOKEN: ${{ github.token }}
+      REGISTRY: https://npm.pkg.github.com
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://npm.pkg.github.com"
+
+      - name: Publish missing releases
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          name="${GITHUB_REPOSITORY#*/}"
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName | ltrimstr("v")' | sort -V >versions
+          newest=$(tail -n 1 versions)
+
+          status=$(curl -sS -H "Authorization: Bearer $NODE_AUTH_TOKEN" -o packument.json -w '%{http_code}' \
+            "$REGISTRY/@${GITHUB_REPOSITORY/\//%2f}")
+          case "$status" in
+          200) jq -r '.versions | keys[]' packument.json >present ;;
+          404) : >present ;;
+          *) echo "GitHub Packages answered $status"; exit 1 ;;
+          esac
+
+          while read -r version; do
+            if grep -qxF "$version" present; then continue; fi
+            dir="release-$version"
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern "$name-$version.tgz*" --dir "$dir"
+            (cd "$dir" && sha256sum -c "$name-$version.tgz.sha256" && tar -xzf "$name-$version.tgz")
+            # GitHub Packages only takes names under the owner's scope, and has no provenance.
+            (cd "$dir/package" && npm pkg set name="@$GITHUB_REPOSITORY")
+            tag=latest
+            [[ $version == "$newest" ]] || tag=older
+            npm publish "./$dir/package" --ignore-scripts --provenance=false --tag "$tag" --registry "$REGISTRY/" </dev/null
+          done <versions
