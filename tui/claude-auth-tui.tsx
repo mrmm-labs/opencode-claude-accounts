@@ -31,6 +31,7 @@ import { setupV2 } from "./v2-adapter.tsx"
 import {
   closeSync,
   fstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readSync,
@@ -170,6 +171,7 @@ import {
   setJsoncValue,
   validateValue,
   modelLiteral,
+  editTarget,
   type ModelKey,
 } from "../dist/config-edit.js"
 import {
@@ -380,9 +382,8 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
   // trip would delete every one. Temp file then rename, so a crash
   // cannot leave half a config where a whole one was.
   const writeSetting = (key: string, literal: string) => {
-    const configFile = candidatePaths()[0]!
     try {
-      const before = readFileSync(configFile, "utf8")
+      const { path: configFile, text: before } = editTarget(candidatePaths())
       const after = setJsoncValue(before, key, literal)
       if (!after) {
         api.ui.toast({
@@ -392,6 +393,7 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
         })
         return
       }
+      mkdirSync(dirname(configFile), { recursive: true })
       const tmp = `${configFile}.tmp-${process.pid}`
       writeFileSync(tmp, after, "utf8")
       renameSync(tmp, configFile)
@@ -1997,12 +1999,8 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
                 title={`Model for ${name}`}
                 options={MODELS.map((m) => ({ title: m, value: m }))}
                 onSelect={(option) => {
-                  let text = ""
-                  try {
-                    text = readFileSync(candidatePaths()[0]!, "utf8")
-                  } catch {}
                   const next = modelLiteral(
-                    text,
+                    editTarget(candidatePaths()).text,
                     key,
                     name,
                     String(option.value),

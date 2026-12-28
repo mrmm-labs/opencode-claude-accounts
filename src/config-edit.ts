@@ -27,6 +27,7 @@
  * `preset` is the one list that cannot be written down here, because it is
  * whatever the user configured; optionsFor() reads it at open time.
  */
+import { readFileSync } from "node:fs"
 import { isModel, isQuickKind } from "./models.ts"
 import { STRATEGIES } from "./balance/index.ts"
 import { parseDuration, parseRatio } from "./config.ts"
@@ -605,4 +606,19 @@ export function modelLiteral(
   return literal
     ? { literal }
     : { reason: `cannot edit ${key} safely; edit the file` }
+}
+
+/** The config file to edit: the first that exists, else a new empty one. */
+export function editTarget(paths: readonly string[]): {
+  path: string
+  text: string
+} {
+  for (const path of paths) {
+    try {
+      return { path, text: readFileSync(path, "utf8") }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err
+    }
+  }
+  return { path: paths[0]!, text: "{}\n" }
 }

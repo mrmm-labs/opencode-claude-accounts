@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
 
-import { modelLiteral } from "./config-edit.ts"
+import { editTarget, modelLiteral, setJsoncValue } from "./config-edit.ts"
 import {
   includedSpent,
   unaskedSteps,
@@ -26,6 +26,27 @@ const TABLE = `{
 }`
 
 describe("modelLiteral", () => {
+  it("edits a config file that does not exist yet", () => {
+    const dir = mkdtempSync(join(tmpdir(), "models-config-"))
+    const paths = [join(dir, "a.jsonc"), join(dir, "a.json")]
+    const change = () => {
+      const { text } = editTarget(paths)
+      const next = modelLiteral(
+        text,
+        "agentModels",
+        "general",
+        "claude-haiku-5-5",
+        ["general"],
+      )
+      assert.ok("literal" in next)
+      return setJsoncValue(text, "agentModels", next.literal)
+    }
+    assert.match(change()!, /"general":"claude-haiku-5-5"/)
+    assert.equal(editTarget(paths).path, paths[0])
+    writeFileSync(paths[1]!, "{}")
+    assert.equal(editTarget(paths).path, paths[1])
+    rmSync(dir, { recursive: true })
+  })
   const change = (text: string, name: string, model: string) =>
     modelLiteral(text, "agentModels", name, model, ["general", "builder"])
 
