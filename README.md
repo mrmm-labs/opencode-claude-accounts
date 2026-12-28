@@ -1266,11 +1266,11 @@ It is refused when the serving account's 5h or 7d allowance is spent, as far as
 the last quota reading shows.
 
 **`claude_child_model`** lets an agent set the model its own subagents use, for
-that session only. A cheaper model applies at once. A more expensive one prompts
-the user, unless the agent names two failed checks (it names them; nothing
-verifies them), and you then get a notice. The prompt needs OpenCode 2;
-elsewhere the tool refuses to go up. A current model with no known price makes
-any change a step up. The Models page lists the last 10 steps up.
+that session only. A cheaper model applies at once. A more expensive one always
+prompts the user; there is no automatic exception, because nothing the plugin
+can read proves that a check failed. The prompt needs OpenCode 2; elsewhere the
+tool refuses to go up. A current model with no known price makes any change a
+step up. The Models page lists the last 10 steps up.
 
 This guard covers the tool only. An agent with shell or edit access can change
 the config file or the step record (`model-steps.jsonl`) itself.

@@ -53,15 +53,11 @@ export async function modelTools(deps: {
       },
     }),
     claude_child_model: tool({
-      description: `Set the model that subagents started by this session use, per agent. A cheaper model applies at once; a more expensive one asks the user, unless you name two failed checks. Models: ${MODELS.join(", ")}.`,
+      description: `Set the model that subagents started by this session use, per agent. A cheaper model applies at once; a more expensive one asks the user. Models: ${MODELS.join(", ")}.`,
       args: {
         agent: z.string(),
         model: z.string(),
         reason: z.string(),
-        failed_runs: z
-          .array(z.string())
-          .optional()
-          .describe("Two references to runs whose checks failed."),
       },
       async execute(args, context) {
         const ctx = context as unknown as StepContext
@@ -71,12 +67,8 @@ export async function modelTools(deps: {
           throw new Error(`unknown agent "${args.agent}"; nothing changed`)
         const from = pinsFor(getConfig().agentModels, ctx.sessionID)[args.agent]
         const up = isStepUp(from, args.model)
-        const runs = [
-          ...new Set((args.failed_runs ?? []).map((r) => r.trim())),
-        ].filter(Boolean)
         let how: Step["how"] = "alone"
-        if (up && runs.length >= 2) how = "two failed checks"
-        else if (up) {
+        if (up) {
           if (!ctx.askUser)
             throw new Error(
               "refused: this OpenCode version cannot be made to ask the user, so a more expensive model is not set here. The user can set it on the Models page.",
@@ -99,7 +91,6 @@ export async function modelTools(deps: {
           up,
           how,
           reason: args.reason,
-          ...(how === "two failed checks" ? { failedRuns: runs } : {}),
         })
         return `subagents of this session now run ${args.agent} on ${args.model} (${how})`
       },

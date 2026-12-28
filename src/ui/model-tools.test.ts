@@ -42,8 +42,9 @@ describe("claude_child_model", () => {
       }),
       /no/,
     )
+    // Run names the caller makes up are not the user's yes.
     await assert.rejects(
-      call({ ...dear, failed_runs: ["run-1", "run-1"] }),
+      call({ ...dear, failed_runs: ["run-1", "run-2"] }),
       /refused/,
     )
     assert.deepEqual(readSteps(), [])
@@ -54,7 +55,7 @@ describe("claude_child_model", () => {
     await assert.rejects(call({ ...dear, agent: "nobody" }), /unknown agent/)
   })
 
-  it("goes down alone, and up on approval or two failed checks", async () => {
+  it("goes down alone, and up only on approval", async () => {
     await call({ agent: "general", model: "claude-haiku-5-5" })
     let asked = ""
     await call(dear, {
@@ -65,10 +66,9 @@ describe("claude_child_model", () => {
     // OpenCode 2 shows only this name in its prompt.
     assert.match(asked, /^claude_model_step_up: \S+ -> claude-/)
     await call({ agent: "general", model: "claude-haiku-5-5" })
-    await call({ ...dear, failed_runs: ["run-1", "run-2"] })
     assert.deepEqual(
       readSteps().map((s) => s.how),
-      ["alone", "user approved", "alone", "two failed checks"],
+      ["alone", "user approved", "alone"],
     )
   })
 })

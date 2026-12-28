@@ -6,7 +6,6 @@ import { describe, it } from "node:test"
 
 import { editTarget, modelLiteral, setJsoncValue } from "./config-edit.ts"
 import {
-  unaskedSteps,
   isStepUp,
   modelRows,
   pinsFor,
@@ -136,18 +135,5 @@ describe("models", () => {
       [],
     )
     assert.match(rows[0]!.description, /no known price/)
-  })
-
-  it("picks out the new steps up nobody was asked about", () => {
-    const step = { session: "s", agent: "a", model: "m", reason: "r", up: true }
-    const steps = [
-      { ...step, at: "2026-01-01", how: "two failed checks" as const },
-      { ...step, at: "2026-01-03", how: "two failed checks" as const },
-      { ...step, at: "2026-01-04", how: "user approved" as const },
-    ]
-    assert.deepEqual(
-      unaskedSteps(steps, "2026-01-02").map((s) => s.at),
-      ["2026-01-03"],
-    )
   })
 })

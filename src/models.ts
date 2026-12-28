@@ -55,9 +55,8 @@ export type Step = {
   model: string
   from?: string
   up: boolean
-  how: "alone" | "user approved" | "two failed checks"
+  how: "alone" | "user approved"
   reason: string
-  failedRuns?: string[]
 }
 
 export function readSteps(path = dataFile("model-steps.jsonl")): Step[] {
@@ -83,13 +82,6 @@ export function recordStep(
 ): void {
   mkdirSync(dirname(path), { recursive: true })
   appendFileSync(path, `${JSON.stringify(step)}\n`, { mode: 0o600 })
-}
-
-/** Steps up after `since` that nobody was asked about. */
-export function unaskedSteps(steps: readonly Step[], since: string): Step[] {
-  return steps.filter(
-    (s) => s.up && s.how === "two failed checks" && s.at > since,
-  )
 }
 
 /** The pins for a child of `parent`: the table, under what `parent` set. */
@@ -147,7 +139,7 @@ export function modelRows(
       .map((s) => ({
         title: `${s.agent}: ${s.from ?? "own model"} → ${s.model}`,
         value: "",
-        description: `${s.at.slice(0, 16)} ${s.how}: ${s.reason}${s.failedRuns ? ` (${s.failedRuns.join(", ")})` : ""}`,
+        description: `${s.at.slice(0, 16)} ${s.how}: ${s.reason}`,
         category: "Steps up",
       })),
   ]

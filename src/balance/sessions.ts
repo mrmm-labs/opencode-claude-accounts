@@ -412,15 +412,13 @@ export function resolveSessionCredentials(
     })
   }
 
-  const creds = refreshIfNeeded(account, 60_000, replacementView(sessionId))
-  // An unusable token file leaves nothing to send.
-  if (account.source === TOKEN_SOURCE) return creds
   // A replacement obeys what this session declined or opted into. With none,
   // the account's own token goes back and the caller refuses an expired one.
-  return (
-    refreshIfNeeded(account, 60_000, replacementView(sessionId, agent)) ??
-    account.credentials
-  )
+  const view = replacementView(sessionId, agent)
+  const creds = refreshIfNeeded(account, 60_000, view)
+  // An unusable token file leaves nothing to send.
+  if (account.source === TOKEN_SOURCE) return creds
+  return creds ?? account.credentials
 }
 
 /** What a stand-in may spend for this session. */
