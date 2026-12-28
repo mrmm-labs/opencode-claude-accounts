@@ -1175,6 +1175,93 @@ export function buildAccountLabels(c) { return c.map(() => "Account 1") }
     }
   })
 
+  it("does not renew a spent account through the CLI when a quick_task finishes a timed-out start-up", async () => {
+    const originalHome = process.env.HOME
+    const originalPath = process.env.PATH
+    const originalFetch = globalThis.fetch
+    const originalWarn = console.warn
+    const home = await mkdtemp(join(tmpdir(), "opencode-claude-auth-late-"))
+    process.env.HOME = home
+    process.env.PATH = home // only the stand-in `claude` below
+    console.warn = () => {}
+
+    try {
+      const data = join(home, ".local/share/opencode/claude-auth")
+      await mkdir(data, { recursive: true })
+      await writeFile(
+        join(data, "quota.json"),
+        JSON.stringify({
+          "Claude Code-credentials": {
+            observedAt: Math.floor(Date.now() / 1000),
+            fiveHour: {
+              utilization: 1,
+              resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        }),
+      )
+      const cli = join(home, "cli-runs")
+      await writeFile(
+        join(home, "claude"),
+        `#!/bin/sh\n[ "$1" = --version ] || echo x >> "${cli}"\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      const tempDir = await mkdtemp(
+        join(tmpdir(), "opencode-claude-auth-slow-"),
+      )
+      await copySourceFiles(tempDir)
+      await writeFile(
+        join(tempDir, "keychain.ts"),
+        `import { KeychainTimeoutError } from "./keychain-timeouts.ts"
+let reads = 0
+const credentials = { accessToken: "old", refreshToken: "", expiresAt: 1 }
+export const PRIMARY_SERVICE = "Claude Code-credentials"
+export function readAllClaudeAccounts() {
+  if (++reads <= 4) throw new KeychainTimeoutError(PRIMARY_SERVICE)
+  return [{ label: "Account 1", source: PRIMARY_SERVICE, credentials }]
+}
+export function refreshAccount() { return null }
+export function writeBackCredentials() { return true }
+export function buildAccountLabels(c) { return c.map(() => "Account 1") }
+`,
+        "utf8",
+      )
+      const module = (await import(
+        pathToFileURL(join(tempDir, "index.ts")).href
+      )) as typeof import("./index.ts")
+      globalThis.fetch = (async () => new Response("ok")) as typeof fetch
+
+      const plugin = await module.default({} as never)
+      const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typed.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+      await authConfig
+        .fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-claude-auth-session": "s",
+            "x-claude-auth-agent": "quick_task",
+          },
+          body: JSON.stringify({ model: "claude-haiku-4-5", messages: [] }),
+        })
+        .catch(() => {})
+      assert.equal(await readFile(cli, "utf8").catch(() => ""), "")
+    } finally {
+      globalThis.fetch = originalFetch
+      console.warn = originalWarn
+      process.env.PATH = originalPath
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  })
+
   it("a rescan keeps a known account whose entry timed out", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "opencode-claude-auth-scan-"))
     await copySourceFiles(tempDir)
@@ -2866,6 +2953,7 @@ describe("quota attribution — the account that served, not the one now active"
 
   it("does not run the CLI again right after it failed", async () => {
     const originalPath = process.env.PATH
+    const originalHome = process.env.HOME
     const bin = await mkdtemp(join(tmpdir(), "opencode-claude-auth-cli-"))
     const calls = join(bin, "calls")
     await writeFile(
@@ -2874,6 +2962,7 @@ describe("quota attribution — the account that served, not the one now active"
       { mode: 0o755 },
     )
     process.env.PATH = bin
+    process.env.HOME = bin // not the machine's own config
     try {
       const { tempDir } = await loadHelpersWithMultiAccountKeychain({
         aExpiresAt: Date.now() - 1000,
@@ -2893,13 +2982,14 @@ describe("quota attribution — the account that served, not the one now active"
         },
       }
       credentials.initAccounts([account])
-      credentials.refreshIfNeeded(account)
-      credentials.refreshIfNeeded(account)
+      credentials.refreshIfNeeded(account, 60_000, { session: true })
+      credentials.refreshIfNeeded(account, 60_000, { session: true })
       // One call makes two attempts.
       const runs = (await readFile(calls, "utf8")).match(/^x -p/gm)
       assert.equal(runs?.length, 2)
     } finally {
       process.env.PATH = originalPath
+      process.env.HOME = originalHome
     }
   })
   it("does not take the primary's token for a suffixed account the CLI left stale", async () => {
@@ -2929,7 +3019,10 @@ describe("quota attribution — the account that served, not the one now active"
         },
       }
       credentials.initAccounts([account])
-      assert.equal(credentials.refreshIfNeeded(account), null)
+      assert.equal(
+        credentials.refreshIfNeeded(account, 60_000, { session: true }),
+        null,
+      )
     } finally {
       process.env.PATH = originalPath
     }
@@ -3439,6 +3532,7 @@ describe("hooks for other plugins", () => {
     /** A third account, only there when set. */
     c?: Reading
     agent?: "quick_task"
+    probe?: true
   }
 
   async function sendIn(
@@ -3465,7 +3559,7 @@ describe("hooks for other plugins", () => {
       await writeFile(
         file,
         JSON.stringify({
-          quotaProbe: false,
+          quotaProbe: !!state.probe,
           ...(state.shared ? { bindBy: "none" } : {}),
           ...(state.deniedBy === "config" ? { useCredits: false } : {}),
           ...(state.mode === "preset"
@@ -3580,6 +3674,29 @@ describe("hooks for other plugins", () => {
     pin: null,
     deniedBy: "config",
   }
+
+  it("does not renew another spent account through the CLI after a quick_task uses the last allowance", async () => {
+    const got = await sendIn(
+      {
+        ...quick,
+        a: "fine",
+        b: "spent7",
+        expired: "b",
+        deniedBy: "nobody",
+        probe: true,
+      },
+      () =>
+        new Response("{}", {
+          headers: {
+            "anthropic-ratelimit-unified-5h-utilization": "1",
+            "anthropic-ratelimit-unified-5h-reset": String(
+              Math.floor(Date.now() / 1000) + 3600,
+            ),
+          },
+        }),
+    )
+    assert.equal(got.cliRuns, 0, JSON.stringify(got))
+  })
 
   it("sends nothing when every allowed account is spent, and says when one is back", async () => {
     const got = await sendIn(plain)

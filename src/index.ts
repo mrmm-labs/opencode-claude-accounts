@@ -520,7 +520,7 @@ const plugin: PluginWithOptions = async (
       maybeRotate("startup", { force: true })
     }
 
-    const initialCreds = getCachedCredentials()
+    const initialCreds = getCachedCredentials({})
     if (initialCreds) {
       syncAuthJson(initialCreds)
     } else {
@@ -687,6 +687,7 @@ const plugin: PluginWithOptions = async (
         const creds = refreshIfNeeded(
           undefined,
           getConfig().refreshBeforeExpiry,
+          {},
         )
         if (creds) {
           syncAuthJson(creds)
@@ -2026,7 +2027,7 @@ const plugin: PluginWithOptions = async (
 
                   const active =
                     getActiveAccount() ?? latestAccounts[0] ?? accounts[0]
-                  const creds = getCachedCredentials() ?? active.credentials
+                  const creds = getCachedCredentials({}) ?? active.credentials
                   syncAuthJson(creds)
 
                   const cfgNow = getConfig()
@@ -2073,7 +2074,7 @@ const plugin: PluginWithOptions = async (
                   accounts[0]
 
                 setActiveAccountSource(chosen.source)
-                const creds = getCachedCredentials() ?? chosen.credentials
+                const creds = getCachedCredentials({}) ?? chosen.credentials
 
                 syncAuthJson(creds)
 

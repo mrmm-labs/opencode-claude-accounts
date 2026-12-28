@@ -48,14 +48,16 @@ async function loadCredentialsWithCountingKeychain(
   initialExpiresAt: number,
 ): Promise<{
   credentialsModule: {
-    getCachedCredentials: () => Creds | null
+    getCachedCredentials: (view: object) => Creds | null
     reloadCredentialsFromSource: () => Creds | null
     getCredentialsForSync: () => Creds | null
-    refreshIfNeeded: (account?: {
-      label: string
-      source: string
-      credentials: Creds
-    }) => Creds | null
+    refreshIfNeeded: (
+      account:
+        | { label: string; source: string; credentials: Creds }
+        | undefined,
+      thresholdMs: number,
+      view: object | null,
+    ) => Creds | null
     initAccounts: (accounts: unknown[]) => void
     invalidateCredentialCache: () => void
     refreshAccountsList: (force?: boolean) => unknown[]
@@ -236,7 +238,7 @@ describe("credential caching", () => {
       ])
 
       assert.equal(
-        credentialsModule.getCachedCredentials()?.accessToken,
+        credentialsModule.getCachedCredentials({})?.accessToken,
         "old-token",
       )
 
@@ -252,7 +254,7 @@ describe("credential caching", () => {
       assert.equal(reloaded?.accessToken, "new-token")
       assert.equal(readCountAfterReload, 1)
       assert.equal(
-        credentialsModule.getCachedCredentials()?.accessToken,
+        credentialsModule.getCachedCredentials({})?.accessToken,
         "new-token",
       )
       assert.equal(keychainModule.__getReadCount(), readCountAfterReload)
@@ -281,7 +283,7 @@ describe("credential caching", () => {
           },
         },
       ])
-      credentialsModule.getCachedCredentials()
+      credentialsModule.getCachedCredentials({})
       keychainModule.__setReadError(true)
 
       assert.equal(credentialsModule.reloadCredentialsFromSource(), null)
@@ -402,8 +404,8 @@ describe("credential caching", () => {
         },
       ])
 
-      const first = credentialsModule.getCachedCredentials()
-      const second = credentialsModule.getCachedCredentials()
+      const first = credentialsModule.getCachedCredentials({})
+      const second = credentialsModule.getCachedCredentials({})
 
       assert.ok(first)
       assert.ok(second)
@@ -435,12 +437,12 @@ describe("credential caching", () => {
         },
       ])
 
-      const first = credentialsModule.getCachedCredentials()
+      const first = credentialsModule.getCachedCredentials({})
       assert.ok(first)
 
       now += 31_000
 
-      const second = credentialsModule.getCachedCredentials()
+      const second = credentialsModule.getCachedCredentials({})
       assert.ok(second)
       assert.equal(second.accessToken, "token")
     } finally {
@@ -472,7 +474,7 @@ describe("credential caching", () => {
       credentialsModule.initAccounts([account])
 
       // First call should trigger refresh (token expiring within 60s)
-      const result = credentialsModule.getCachedCredentials()
+      const result = credentialsModule.getCachedCredentials({})
       assert.ok(result)
 
       // The account object's credentials should now be updated in-place
@@ -489,7 +491,7 @@ describe("credential caching", () => {
     const { credentialsModule } = await loadCredentialsWithCountingKeychain(
       Date.now() + 10 * 60_000,
     )
-    assert.equal(credentialsModule.getCachedCredentials(), null)
+    assert.equal(credentialsModule.getCachedCredentials({}), null)
   })
 
   it("getCredentialsForSync returns cached credentials without triggering refresh", async () => {
@@ -514,7 +516,7 @@ describe("credential caching", () => {
       ])
 
       // Prime the cache
-      credentialsModule.getCachedCredentials()
+      credentialsModule.getCachedCredentials({})
 
       // Advance time past cache TTL
       now += 31_000
@@ -563,7 +565,7 @@ describe("credential caching", () => {
         expiresAt: now + 10 * 60_000,
       })
 
-      const result = credentialsModule.refreshIfNeeded(account)
+      const result = credentialsModule.refreshIfNeeded(account, 60_000, {})
 
       assert.ok(result)
       assert.equal(
@@ -658,7 +660,7 @@ describe("credential caching", () => {
       "must not clobber a healthy session with an empty account list",
     )
     assert.ok(
-      credentialsModule.getCachedCredentials(),
+      credentialsModule.getCachedCredentials({}),
       "credentials must remain available after the empty read",
     )
   })
@@ -704,7 +706,7 @@ describe("credential caching", () => {
         expiresAt: now + 8 * 60 * 60_000,
       })
 
-      const result = credentialsModule.refreshIfNeeded()
+      const result = credentialsModule.refreshIfNeeded(undefined, 60_000, {})
 
       assert.equal(
         result?.accessToken,
@@ -747,7 +749,7 @@ describe("credential caching", () => {
       ])
 
       const readsBefore = keychainModule.__getReadCount()
-      const result = credentialsModule.refreshIfNeeded()
+      const result = credentialsModule.refreshIfNeeded(undefined, 60_000, {})
 
       assert.equal(result?.accessToken, "fresh-in-memory")
       // The refresh path now re-reads the source once before spending a
@@ -798,14 +800,14 @@ describe("credential caching", () => {
       }
       credentialsModule.initAccounts([failed, lender])
 
-      const borrowed = credentialsModule.refreshIfNeeded()
+      const borrowed = credentialsModule.refreshIfNeeded(undefined, 60_000, {})
       assert.equal(borrowed?.accessToken, "fresh-primary")
       assert.equal(owner(borrowed!, failed.source), lender.source)
       assert.equal(failed.credentials.accessToken, "stale-suffixed")
       assert.equal(lender.credentials.accessToken, "fresh-primary")
       assert.equal(owner(lender.credentials, lender.source), lender.source)
 
-      const again = credentialsModule.refreshIfNeeded()
+      const again = credentialsModule.refreshIfNeeded(undefined, 60_000, {})
       assert.deepEqual(again, borrowed, "the same account stands in again")
     } finally {
       Date.now = originalNow
@@ -880,7 +882,7 @@ describe("credential caching", () => {
       writesBefore + 1,
       "refreshed credentials must be written back to the source",
     )
-    const cached = credentialsModule.getCachedCredentials()
+    const cached = credentialsModule.getCachedCredentials({})
     assert.equal(
       cached?.accessToken,
       "oauth-refreshed",
@@ -983,7 +985,7 @@ describe("credential caching", () => {
       credentialsModule.initAccounts([account])
 
       // Prime the cache
-      const first = credentialsModule.getCachedCredentials()
+      const first = credentialsModule.getCachedCredentials({})
       assert.ok(first)
 
       // Server-side rotation: on-disk credentials change, but the local
@@ -994,7 +996,7 @@ describe("credential caching", () => {
         expiresAt: now + 10 * 60_000,
       })
 
-      const cached = credentialsModule.getCachedCredentials()
+      const cached = credentialsModule.getCachedCredentials({})
       assert.ok(cached)
       assert.equal(
         cached.accessToken,
@@ -1005,7 +1007,7 @@ describe("credential caching", () => {
       // After invalidation (e.g. a 401 from the API), the next read must
       // go back to the source instead of serving the rejected token.
       credentialsModule.invalidateCredentialCache()
-      const fresh = credentialsModule.getCachedCredentials()
+      const fresh = credentialsModule.getCachedCredentials({})
       assert.ok(fresh)
       assert.equal(fresh.accessToken, "rotated-token")
     } finally {
@@ -1042,7 +1044,7 @@ describe("credential caching", () => {
       })
 
       const writeCountBefore = keychainModule.__getWriteCount()
-      const result = credentialsModule.refreshIfNeeded(account)
+      const result = credentialsModule.refreshIfNeeded(account, 60_000, {})
       const writeCountAfter = keychainModule.__getWriteCount()
 
       assert.ok(result)
@@ -1236,16 +1238,20 @@ describe("CLI refresh", () => {
         ["Claude Code-credentials", "/home/.claude"],
         ["Claude Code-credentials-00000000", "/home/.work/"],
       ])
-        credentialsModule.refreshIfNeeded({
-          label: "a",
-          source,
-          configDir,
-          credentials: {
-            accessToken: "at",
-            refreshToken: "rt",
-            expiresAt: 1,
-          },
-        } as never)
+        credentialsModule.refreshIfNeeded(
+          {
+            label: "a",
+            source,
+            configDir,
+            credentials: {
+              accessToken: "at",
+              refreshToken: "rt",
+              expiresAt: 1,
+            },
+          } as never,
+          60_000,
+          { session: true },
+        )
       assert.deepEqual(dirs, ["unset", "/home/.work/"])
     } finally {
       delete g.__cliDirs
@@ -1386,13 +1392,31 @@ describe("OAuth transport selection", () => {
 })
 
 describe("renewal that ends without a token", () => {
-  async function renew(opts: { spent?: boolean }) {
+  async function renew(opts: {
+    spent?: boolean
+    used?: number
+    view?: object
+    otherExpired?: boolean
+    times?: number
+  }) {
     const g = globalThis as { __cliDirs?: string[] }
     const dirs: string[] = []
     const originalHome = process.env.HOME
     try {
       const { credentialsModule } = await loadCredentialsWithCountingKeychain(1)
       const home = process.env.HOME!
+      if (opts.used !== undefined) {
+        const data = join(home, ".local/share/opencode/claude-auth")
+        const now = Math.floor(Date.now() / 1000)
+        const window = { utilization: opts.used, resetsAt: now + 3600 }
+        mkdirSync(data, { recursive: true })
+        writeFileSync(
+          join(data, "quota.json"),
+          JSON.stringify({
+            a: { observedAt: now, fiveHour: window, sevenDay: window },
+          }),
+        )
+      }
       if (opts.spent) {
         const config = join(home, ".config/opencode")
         const data = join(home, ".local/share/opencode/claude-auth")
@@ -1423,10 +1447,21 @@ describe("renewal that ends without a token", () => {
         },
       })
       const a = account("a", 1)
-      const b = account("b", Date.now() + 3_600_000)
+      const b = account("b", opts.otherExpired ? 1 : Date.now() + 3_600_000)
       credentialsModule.initAccounts([a, b])
       g.__cliDirs = dirs
-      const got = credentialsModule.refreshIfNeeded(a)
+      const notices: string[] = []
+      const { setNoticeSink } = (await import(
+        pathToFileURL(join(home, "notify.ts")).href
+      )) as typeof import("./notify.ts")
+      setNoticeSink((n) => {
+        if (n.kind === "refresh-failed") notices.push(n.reason)
+      })
+      let got
+      for (let i = 0; i < (opts.times ?? 1); i++)
+        got = credentialsModule.refreshIfNeeded(a, 60_000, opts.view ?? {})
+      setNoticeSink(null)
+      if (opts.times) return { notices }
       return { got: got?.accessToken, cliRuns: dirs.length }
     } finally {
       delete g.__cliDirs
@@ -1434,8 +1469,38 @@ describe("renewal that ends without a token", () => {
     }
   }
 
+  const session = { session: true }
+  const ran = { got: "token-b", cliRuns: 1 }
+  const held = { got: "token-b", cliRuns: 0 }
+
   it("lends a healthy account when the CLI leaves no new token", async () => {
-    assert.deepEqual(await renew({}), { got: "token-b", cliRuns: 1 })
+    assert.deepEqual(await renew({ view: session }), ran)
+  })
+
+  it("does not run the CLI without a session when the quota is unknown or spent", async () => {
+    assert.deepEqual(await renew({}), held)
+    assert.deepEqual(await renew({ used: 1 }), held)
+    assert.deepEqual(await renew({ view: {} }), held)
+  })
+
+  it("runs the CLI for a session that allows paid credit, and no other", async () => {
+    assert.deepEqual(await renew({ view: session, used: 1 }), ran)
+    for (const limit of [{ useCredits: false }, { neverPaid: true }])
+      assert.deepEqual(
+        await renew({ view: { ...session, ...limit } }),
+        held,
+        JSON.stringify(limit),
+      )
+  })
+
+  it("runs the CLI in the background for an account with quota left", async () => {
+    assert.deepEqual(await renew({ used: 0.5 }), ran)
+  })
+
+  it("says why once, and does not retry at once", async () => {
+    const got = await renew({ otherExpired: true, times: 3 })
+    assert.equal(got.notices?.length, 1)
+    assert.match(got.notices![0]!, /could be billed/)
   })
 
   it("does not run the CLI for a spent account with paid credit off", async () => {

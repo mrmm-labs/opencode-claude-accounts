@@ -257,6 +257,16 @@ export function includedSpent(
   )
 }
 
+/** Both windows are read and neither is full. Unknown is not "left". */
+export function includedLeft(
+  q: AccountQuota | undefined,
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return [q?.fiveHour, q?.sevenDay].every(
+    (w) => !!w && (turnedOver(w, now) || !isFull(w)),
+  )
+}
+
 /** True when either window of this reading has already reset. */
 export function hasPassedReset(
   q: AccountQuota,

@@ -431,6 +431,7 @@ export function replacementView(
   if (!sessionId) return view
   return {
     ...view,
+    session: true,
     ...(creditsDenied(sessionId) ? { useCredits: false } : {}),
     allowReserve: reserveAllowed(sessionId),
   }

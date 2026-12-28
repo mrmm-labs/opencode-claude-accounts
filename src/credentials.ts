@@ -22,7 +22,7 @@ import { resetExcludedBetas } from "./betas.ts"
 import {
   type ReplacementView,
   replacementFor,
-  wouldCharge,
+  renewalMayCharge,
 } from "./balance/rotate.ts"
 import { emitNotice } from "./notify.ts"
 import { acquireRefreshLock } from "./refresh-lock.ts"
@@ -48,6 +48,7 @@ const LEND_COOLDOWN_MS = 5 * 60_000
 const RENEW_RETRY_MS = 60_000
 const renewFailedAt = new Map<string, number>()
 const cliFailedAt = new Map<string, number>()
+const heldBackAt = new Map<string, number>()
 const lentTo = new Map<string, { source: string; until: number }>()
 
 export function credentialOwner(
@@ -720,10 +721,10 @@ export function renewAccount(
 }
 
 export function refreshIfNeeded(
-  account?: ClaudeAccount,
-  thresholdMs = 60_000,
-  // What a replacement may spend; null renews this account only.
-  view: ReplacementView | null = {},
+  account: ClaudeAccount | undefined,
+  thresholdMs: number,
+  // What a replacement or a renewal may spend; null renews this account only.
+  view: ReplacementView | null,
 ): ClaudeCredentials | null {
   const target = account ?? getActiveAccount()
   if (!target) return null
@@ -756,6 +757,14 @@ export function refreshIfNeeded(
     const standIn = replace()
     if (standIn) return standIn
   }
+
+  // A background caller that could only be billed does not ask again at once.
+  const mayCharge = renewalMayCharge(target.source, view)
+  if (
+    mayCharge &&
+    Date.now() - (heldBackAt.get(target.source) ?? 0) < RENEW_RETRY_MS
+  )
+    return replace()
 
   const previousExpiry = creds.expiresAt
 
@@ -795,15 +804,12 @@ export function refreshIfNeeded(
   // A failed CLI run blocks for up to 2x60 s, so it is not repeated at once.
   const failedRecently =
     Date.now() - (cliFailedAt.get(target.source) ?? 0) < RENEW_RETRY_MS
-  // Renewing through the CLI sends a model request, which is paid credit on a
-  // spent account.
-  const charges = wouldCharge(target.source, view ?? {})
-  if (charges)
+  if (mayCharge)
     log("refresh_cli_skipped", {
       source: target.source,
-      reason: "spent account and paid credit is off",
+      reason: "quota spent or unknown, and the renewal could be billed",
     })
-  const runCli = !failedRecently && !charges
+  const runCli = !failedRecently && !mayCharge
   const cliSucceeded =
     runCli &&
     refreshViaCli(
@@ -819,6 +825,7 @@ export function refreshIfNeeded(
     return refreshed
   }
   if (runCli) cliFailedAt.set(target.source, Date.now())
+  if (mayCharge) heldBackAt.set(target.source, Date.now())
 
   const fallback = replace()
   if (fallback) {
@@ -832,7 +839,9 @@ export function refreshIfNeeded(
   emitNotice({
     kind: "refresh-failed",
     source: target.source,
-    reason: "every refresh path failed",
+    reason: mayCharge
+      ? "its quota is spent or unknown, so the Claude CLI was not run to renew it (that could be billed). Run `claude` to sign in again"
+      : "every refresh path failed",
   })
   log("refresh_exhausted", {
     source: target.source,
@@ -960,7 +969,7 @@ export function invalidateCredentialCache(): void {
 }
 
 export function getCachedCredentials(
-  view: ReplacementView = {},
+  view: ReplacementView,
 ): ClaudeCredentials | null {
   const account = getActiveAccount()
   if (!account) return null
