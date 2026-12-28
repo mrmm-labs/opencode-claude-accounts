@@ -2623,6 +2623,33 @@ describe("hooks for other plugins", () => {
     })
   })
 
+  it("refuses a quick_task resend once the allowance is spent", async () => {
+    const spent = () =>
+      new Response("{}", {
+        status: 200,
+        headers: {
+          "anthropic-ratelimit-unified-5h-utilization": "1",
+          "anthropic-ratelimit-unified-5h-reset": String(
+            Math.floor(Date.now() / 1000) + 3600,
+          ),
+          "anthropic-ratelimit-unified-5h-status": "allowed",
+        },
+      })
+    await withPlugin(spent, async ({ fetch, sent, registry }) => {
+      let again = ""
+      registry.response.push(async (res: Response, ctx: any) => {
+        again = await ctx.resend(ctx.body).then(
+          () => "sent",
+          (e: Error) => e.message,
+        )
+        return res
+      })
+      await (await fetch(MESSAGES, as("quick_task", "s"))).text()
+      assert.match(again, /does not spend paid credit/)
+      assert.equal(sent.length, 1)
+    })
+  })
+
   it("a before hook's body and header changes reach fetch", async () => {
     await withPlugin(ok, async ({ fetch, sent, registry }) => {
       const seen: Record<string, unknown> = {}

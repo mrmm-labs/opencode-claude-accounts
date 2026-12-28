@@ -1179,10 +1179,13 @@ const plugin: PluginWithOptions = async (
             } = { body, headers }
             // quick_task is a side job: it never goes out on paid credit, not even
             // on the account a 429 rotated to.
-            const assertFree = () => {
+            const assertFree = (
+              seen?: ReturnType<typeof parseQuotaHeaders>,
+            ) => {
               if (
                 agent === QUICK_AGENT &&
-                includedSpent(quotaEntry(readQuotaCache(), servingSource))
+                (includedSpent(seen) ||
+                  includedSpent(quotaEntry(readQuotaCache(), servingSource)))
               )
                 throw new Error(
                   "quick_task refused: the serving account has no included allowance left, and quick_task does not spend paid credit",
@@ -1483,7 +1486,8 @@ const plugin: PluginWithOptions = async (
                 response,
                 { ...hookCtx, ...lastSent },
                 (resendBody, resendHeaders) => {
-                  assertFree()
+                  // This response's figures are not in the cache yet.
+                  assertFree(parseQuotaHeaders(response.headers))
                   return fetchWithRetry(requestUrl, {
                     ...requestInit,
                     body: resendBody,

@@ -607,3 +607,18 @@ describe("agentModels", () => {
     assert.deepEqual(DEFAULT_CONFIG.agentModels, {})
   })
 })
+
+describe("quickTaskModels", () => {
+  it("drops unknown kinds and models", () => {
+    assert.deepEqual(
+      sanitize({
+        quickTaskModels: {
+          log_summary: "anthropic/claude-haiku-4-5",
+          commit_message: "claude-sonet-5-5",
+          translate: "claude-haiku-4-5",
+        },
+      }).quickTaskModels,
+      { log_summary: "claude-haiku-4-5" },
+    )
+  })
+})

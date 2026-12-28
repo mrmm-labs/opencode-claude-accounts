@@ -275,6 +275,29 @@ describe("v2 adapter", () => {
     assert.equal(rule("read", "allow"), "allow")
   })
 
+  it("offers no way to ask where an allow rule cannot be turned back", async () => {
+    let seen: Record<string, unknown> = {}
+    const { ctx, tools } = fakeContext()
+    await setup(
+      { ...ctx, permission: { assert: async () => {} } } as never,
+      (async () => ({
+        tool: {
+          t: {
+            description: "",
+            args: {},
+            execute: async (_: unknown, c: Record<string, unknown>) => {
+              seen = c
+              return ""
+            },
+          },
+        },
+      })) as never,
+    )
+    await tools.find((t) => t.name === "t")!.execute({}, { sessionID: "s" })
+    assert.equal(typeof seen.ask, "function")
+    assert.equal(seen.askUser, undefined)
+  })
+
   it("has a stable id", () => {
     assert.equal(PLUGIN_ID, "claude-accounts")
   })
