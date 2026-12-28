@@ -22,7 +22,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 
 import { withFileLock } from "./file-lock.ts"
-import { type AccountId, stripJsonc } from "../config.ts"
+import { ACCOUNT_ID_RE, type AccountId, stripJsonc } from "../config.ts"
 import { setJsoncValue } from "../config-edit.ts"
 import { accountIdFor, suggestIds } from "./accounts-id.ts"
 import { resolveRef, type Member } from "./balancer.ts"
@@ -268,4 +268,123 @@ function migrateLocked(
   writeFileSync(tmp, out, "utf8")
   renameSync(tmp, path)
   return { migrated: true, backupPath, mapping: plan.accountIds }
+}
+
+/**
+ * Give an account another id, or a first one: `from` is its current id, or its
+ * Keychain source when it has none yet (then `pair` says which account it is).
+ *
+ * Every reference in the config follows, and the old id stays on the entry as
+ * an alias, so usage and quota already recorded under it still count.
+ * Pure: returns only the top-level keys that change, or why it cannot.
+ */
+export function planRename(
+  raw: Record<string, unknown>,
+  from: string,
+  to: string,
+  pair?: AccountId["match"],
+): { keys: Record<string, unknown> } | { error: string } {
+  const registry = (raw.accountIds ?? {}) as Record<string, AccountId>
+  const groups = (raw.groups ?? {}) as Record<string, unknown>
+  if (!ACCOUNT_ID_RE.test(to))
+    return { error: "an id is lower-case letters, digits and dashes" }
+  if (to === from) return { error: "that is already its id" }
+  const known = Object.hasOwn(registry, from)
+  if (!known && !pair) return { error: "this account is not identified yet" }
+  const holder = Object.entries(registry).find(
+    ([id, e]) => id !== from && (id === to || e.aliases?.includes(to)),
+  )
+  if (holder) return { error: `"${to}" belongs to ${holder[0]}` }
+  if (Object.hasOwn(groups, to)) return { error: `"${to}" is a group` }
+
+  const names = (raw.accountNames ?? {}) as Record<string, string>
+  const old: AccountId = known
+    ? registry[from]!
+    : { match: pair!, ...(names[from] ? { name: names[from] } : {}) }
+  const aliases = [...(old.aliases ?? []), ...(known ? [from] : [])].filter(
+    (a) => a !== to,
+  )
+  const { aliases: _old, ...rest } = old
+  const entry: AccountId = { ...rest, ...(aliases.length ? { aliases } : {}) }
+
+  // A group of the same name wins in a list, so there the word is not this id.
+  const swap = (ref: unknown) =>
+    ref === from && !Object.hasOwn(groups, from) ? to : ref
+  const rekey = (map: unknown): unknown =>
+    map && typeof map === "object" && !Array.isArray(map)
+      ? Object.fromEntries(
+          Object.entries(map).map(([k, v]) => [k === from ? to : k, v]),
+        )
+      : map
+  const node = (value: unknown): unknown => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return value
+    const n = { ...(value as Record<string, unknown>) }
+    if (Array.isArray(n.accounts)) n.accounts = n.accounts.map(swap)
+    if (n.weights) n.weights = rekey(n.weights)
+    if (n.maxUsage) n.maxUsage = rekey(n.maxUsage)
+    if (Array.isArray(n.pools)) n.pools = n.pools.map(node)
+    return n
+  }
+  const each = (map: unknown) =>
+    Object.fromEntries(Object.entries(map ?? {}).map(([k, v]) => [k, node(v)]))
+
+  const top = node({
+    accounts: raw.accounts,
+    weights: raw.weights,
+    pools: raw.pools,
+  }) as Record<string, unknown>
+  const door = raw.door as { accounts?: unknown } | undefined
+  const next: Record<string, unknown> = {
+    ...top,
+    accountNames: rekey(raw.accountNames),
+    groups: raw.groups && each(raw.groups),
+    presets: raw.presets && each(raw.presets),
+    door: door && { ...door, accounts: rekey(door.accounts) },
+    accountIds: known
+      ? Object.fromEntries(
+          Object.entries(registry).map(([id, e]) =>
+            id === from ? [to, entry] : [id, e],
+          ),
+        )
+      : { ...registry, [to]: entry },
+  }
+  return {
+    keys: Object.fromEntries(
+      Object.entries(next).filter(
+        ([k, v]) =>
+          v !== undefined && JSON.stringify(v) !== JSON.stringify(raw[k]),
+      ),
+    ),
+  }
+}
+
+/** Apply `planRename` to the file, backup first. Returns the error, if any. */
+export function applyRename(
+  path: string,
+  from: string,
+  to: string,
+  pair?: AccountId["match"],
+  now: Date = new Date(),
+): { error?: string } {
+  return withFileLock(
+    path,
+    () => {
+      const text = readFileSync(path, "utf8")
+      const plan = planRename(JSON.parse(stripJsonc(text)), from, to, pair)
+      if ("error" in plan) return plan
+      let out = text
+      for (const [key, value] of Object.entries(plan.keys)) {
+        const next = setJsoncValue(out, key, JSON.stringify(value, null, 2))
+        if (next === null) return { error: `could not edit ${key} safely` }
+        out = next
+      }
+      writeFileSync(`${path}.bak-${backupStamp(now)}`, text, "utf8")
+      const tmp = `${path}.tmp-${process.pid}`
+      writeFileSync(tmp, out, "utf8")
+      renameSync(tmp, path)
+      return {}
+    },
+    2_000,
+  )
 }

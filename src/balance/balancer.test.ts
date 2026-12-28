@@ -1170,12 +1170,12 @@ describe("usageOf", () => {
       "acme-1": { requests: 5, lastUsedAt: 20 },
       "src-1": { requests: 2, lastUsedAt: 10 },
     }
-    const keyOf = (s: string) => (s === "src-1" ? "acme-1" : s)
-    assert.deepEqual(usageOf(usage, "src-1", keyOf), {
+    const keysOf = (s: string) => (s === "src-1" ? ["acme-1", s] : [s])
+    assert.deepEqual(usageOf(usage, "src-1", keysOf), {
       requests: 7,
       lastUsedAt: 20,
     })
-    assert.deepEqual(usageOf(usage, "src-9", keyOf), {
+    assert.deepEqual(usageOf(usage, "src-9", keysOf), {
       requests: 0,
       lastUsedAt: 0,
     })

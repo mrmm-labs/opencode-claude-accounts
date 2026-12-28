@@ -52,6 +52,10 @@ export function accountIdFor(
       if (pairEquals(identity, entry.match)) return id
     }
   }
+  // A row stored under an id the account has since dropped.
+  for (const [id, entry] of Object.entries(registry)) {
+    if (entry.aliases?.includes(source)) return id
+  }
   return source
 }
 
@@ -64,7 +68,8 @@ export function sourceForId(
   identities: IdentityCache,
   registry: Record<string, AccountId>,
 ): string | undefined {
-  const entry = registry[id]
+  const entry =
+    registry[id] ?? Object.values(registry).find((e) => e.aliases?.includes(id))
   if (!entry) return undefined
   for (const [source, identity] of Object.entries(identities)) {
     if (pairEquals(identity, entry.match)) return source
@@ -108,7 +113,9 @@ export function suggestIds(
   identities: IdentityCache,
   registry: Record<string, AccountId>,
 ): Suggestion[] {
-  const taken = new Set<string>(Object.keys(registry))
+  const taken = new Set<string>(
+    Object.entries(registry).flatMap(([id, e]) => [id, ...(e.aliases ?? [])]),
+  )
   const out: Suggestion[] = []
 
   // Count how many unmatched sources share each base slug, so a lone account
@@ -152,7 +159,7 @@ export function cacheKeyFor(
 
 /**
  * The keys a cache READ for this source should try, newest convention first:
- * the id (how new writes key), then the raw source (how old writes keyed, and
+ * the id (how new writes key), ids it had before, then the raw source (how old writes keyed, and
  * un-migrated installs still key). Deduplicated, so an unregistered account
  * yields a single key.
  */
@@ -162,7 +169,7 @@ export function cacheReadKeys(
   registry: Record<string, AccountId>,
 ): string[] {
   const id = accountIdFor(source, identities, registry)
-  return id === source ? [source] : [id, source]
+  return [...new Set([id, ...(registry[id]?.aliases ?? []), source])]
 }
 
 function baseFor(source: string, identities: IdentityCache): string {

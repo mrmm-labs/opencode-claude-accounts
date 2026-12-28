@@ -4,13 +4,17 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { stripJsonc } from "../config.ts"
+import { type AccountId, stripJsonc } from "../config.ts"
+import { cacheReadKeys, sourceForId } from "./accounts-id.ts"
+import type { IdentityCache } from "./identity.ts"
 import type { Member } from "./balancer.ts"
 import {
   applyMigration,
+  applyRename,
   backupStamp,
   membersForMigration,
   planMigration,
+  planRename,
 } from "./migrate.ts"
 
 const members: Member[] = [
@@ -180,5 +184,115 @@ describe("membersForMigration", () => {
 describe("backupStamp", () => {
   it("is YYYYMMDD-HHmm", () => {
     assert.equal(backupStamp(new Date(2026, 10, 2, 9, 5)), "20261102-0905")
+  })
+})
+
+describe("planRename", () => {
+  const pair = { account: "acc-1", org: "org-1" }
+  const raw = {
+    accounts: ["old", "two"],
+    weights: { old: 2 },
+    accountNames: { old: "Team" },
+    accountIds: { old: { match: pair, name: "Team", maxUsage: { "5h": 80 } } },
+    groups: { g: { accounts: ["old"] } },
+    presets: {
+      p: {
+        accounts: ["old"],
+        maxUsage: { old: { "7d": 50 } },
+        pools: [{ name: "hot", accounts: ["two", "old"], weights: { old: 3 } }],
+      },
+    },
+    door: { models: ["m"], accounts: { old: { max: 1 } } },
+    strategy: "sticky",
+  }
+
+  it("rewrites every reference and keeps the old id as an alias", () => {
+    const out = planRename(raw, "old", "new")
+    assert.ok("keys" in out)
+    const { accountIds, ...refs } = out.keys as typeof raw
+    assert.deepEqual(accountIds, {
+      new: {
+        match: pair,
+        name: "Team",
+        maxUsage: { "5h": 80 },
+        aliases: ["old"],
+      },
+    })
+    assert.equal(JSON.stringify(refs).includes('"old"'), false)
+    assert.deepEqual(Object.keys(refs).sort(), [
+      "accountNames",
+      "accounts",
+      "door",
+      "groups",
+      "presets",
+      "weights",
+    ])
+    assert.deepEqual(refs.door, {
+      models: ["m"],
+      accounts: { new: { max: 1 } },
+    })
+  })
+
+  it("keeps finding rows and the account under the old id", () => {
+    const out = planRename(raw, "old", "new")
+    assert.ok("keys" in out)
+    const registry = out.keys.accountIds as Record<string, AccountId>
+    const seen = {
+      "src-1": { accountUuid: "acc-1", orgUuid: "org-1" },
+    } as unknown as IdentityCache
+    assert.deepEqual(cacheReadKeys("src-1", seen, registry), [
+      "new",
+      "old",
+      "src-1",
+    ])
+    assert.equal(sourceForId("old", seen, registry), "src-1")
+  })
+
+  it("gives a first id to an account that has none", () => {
+    const out = planRename({ accounts: ["src-9"] }, "src-9", "nine", pair)
+    assert.deepEqual(out, {
+      keys: { accounts: ["nine"], accountIds: { nine: { match: pair } } },
+    })
+  })
+
+  it("refuses a bad, taken, former or group id, and an unknown account", () => {
+    const taken = {
+      ...raw,
+      accountIds: { ...raw.accountIds, two: { match: pair, aliases: ["ex"] } },
+    }
+    for (const to of ["Bad Id", "old", "two", "ex", "g"])
+      assert.ok("error" in planRename(taken, "old", to), to)
+    assert.ok("error" in planRename(raw, "src-9", "nine"))
+  })
+
+  it("can go back to an id it had before", () => {
+    const there = planRename(raw, "old", "new")
+    assert.ok("keys" in there)
+    const back = planRename({ ...raw, ...there.keys }, "new", "old")
+    assert.ok("keys" in back)
+    assert.deepEqual((back.keys.accountIds as Record<string, AccountId>).old, {
+      ...raw.accountIds.old,
+      aliases: ["new"],
+    })
+  })
+})
+
+describe("applyRename", () => {
+  it("edits the file in place, with comments kept and a backup", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rename-"))
+    const path = join(dir, "claude-auth.jsonc")
+    const before = `{
+  // mine
+  "accountIds": { "old": { "match": { "account": "a", "org": "o" } } },
+  "accounts": ["old"]
+}
+`
+    writeFileSync(path, before)
+    assert.deepEqual(applyRename(path, "old", "new"), {})
+    const after = readFileSync(path, "utf8")
+    assert.match(after, /\/\/ mine/)
+    assert.deepEqual(JSON.parse(stripJsonc(after)).accounts, ["new"])
+    const backup = readdirSync(dir).find((f) => f.includes(".bak-"))!
+    assert.equal(readFileSync(join(dir, backup), "utf8"), before)
   })
 })

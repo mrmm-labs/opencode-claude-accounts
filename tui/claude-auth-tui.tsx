@@ -148,6 +148,7 @@ import {
 } from "../dist/tui/optimize-layout.js"
 import {
   applyMigration,
+  applyRename,
   membersForMigration,
   cacheBreakdown,
   cacheImpact,
@@ -2358,12 +2359,19 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
                     description: a.label,
                     category: "Rename",
                   })),
+                  ...accounts.map((a) => ({
+                    title: `Change the id of ${accountKey(a.source)}`,
+                    value: `i:${a.source}`,
+                    description: "presets, groups and past usage follow",
+                    category: "Id",
+                  })),
                 ]}
                 onSelect={(row) => {
                   const rv = String(row.value)
                   if (rv === BACK) return menu()
                   if (rv.startsWith("c:")) return editCeiling(rv.slice(2))
                   if (rv.startsWith("r:")) return rename(rv.slice(2))
+                  if (rv.startsWith("i:")) return changeId(rv.slice(2))
                   const next = toggleAccount(
                     accounts,
                     getConfig().accounts,
@@ -2509,6 +2517,39 @@ const tui: TuiPlugin = async (api: TuiPluginApi) => {
               )
             }
             openCeiling()
+          }
+
+          const changeId = (source: string) => {
+            const from = accountKey(source)
+            askText(
+              `New id for ${from}`,
+              from === source ? "" : from,
+              (value) => {
+                const who = readIdentityCache()[source]
+                let error: string | undefined
+                try {
+                  error = applyRename(
+                    candidatePaths()[0]!,
+                    from,
+                    value.trim(),
+                    who && { account: who.accountUuid, org: who.orgUuid },
+                  ).error
+                } catch (err) {
+                  error = err instanceof Error ? err.message : String(err)
+                }
+                api.ui.toast({
+                  variant: error ? "error" : "success",
+                  title: "Account id",
+                  message: error
+                    ? `Not changed: ${error}.`
+                    : `${from} is now ${value.trim()}.`,
+                })
+                resetConfigCache()
+                openAccounts()
+              },
+              openAccounts,
+              "team-1",
+            )
           }
 
           const rename = (source: string) => {

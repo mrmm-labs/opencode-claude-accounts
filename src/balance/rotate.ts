@@ -19,6 +19,7 @@ import {
   getActiveAccount,
   listAccounts,
   loadPersistedAccountSource,
+  refreshAccountsList,
   setActiveAccountSource,
 } from "../credentials.ts"
 import { type ClaudeAuthConfig, getConfig } from "../config.ts"
@@ -40,6 +41,7 @@ import type { ClaudeAccount } from "../keychain.ts"
 import {
   type HeaderLike,
   bindingWindow,
+  includedSpent,
   parseQuotaHeaders,
   quotaEntry,
   readQuotaCache,
@@ -64,14 +66,131 @@ export function pickStartupAccount<T extends { source: string }>(
   isUsable: (a: T) => boolean,
 ): T | undefined {
   if (accounts.length === 0) return undefined
-  const pinned =
-    persisted &&
-    persisted !== AUTO_SOURCE &&
-    !persisted.startsWith(PRESET_PREFIX)
-      ? accounts.find((a) => a.source === persisted)
-      : undefined
+  const pin = pinOf(persisted)
+  const pinned = pin ? accounts.find((a) => a.source === pin) : undefined
   if (pinned && isUsable(pinned)) return pinned
   return accounts.find((a) => isUsable(a)) ?? accounts[0]
+}
+
+/** The account a stored selection pins, or null for auto, a preset or nothing. */
+export function pinOf(persisted: string | null): string | null {
+  return persisted &&
+    persisted !== AUTO_SOURCE &&
+    !persisted.startsWith(PRESET_PREFIX)
+    ? persisted
+    : null
+}
+
+export type ReplacementView = { useCredits?: false; allowReserve?: boolean }
+
+/**
+ * The account the balancer lets stand in for the unusable ones, or null. A pin
+ * to one of them is dead, so the config decides; a spent account is never it.
+ */
+export function replacementFor(
+  unusable: ReadonlySet<string>,
+  view: ReplacementView,
+  previous?: string,
+): string | null {
+  const accounts = listAccounts()
+  const stored = loadPersistedAccountSource()
+  const pin = pinOf(stored)
+  const { cfg } = resolveActiveConfig(
+    getConfig(),
+    pin && unusable.has(pin) ? null : liveSelection(stored, accounts),
+  )
+  const decision = selectAccount(
+    accounts.map((a) => ({
+      source: a.source,
+      label: a.label,
+      credential: unusable.has(a.source)
+        ? ("unusable" as const)
+        : credentialState(a),
+    })),
+    readQuotaCache(),
+    view.useCredits === false ? { ...cfg, useCredits: false } : cfg,
+    previous ?? null,
+    Date.now(),
+    { usage: currentUsageIndex(), allowReserve: view.allowReserve },
+  )
+  return !decision || decision.pool === "exhausted" ? null : decision.source
+}
+
+/**
+ * False when `serving` is in use while one of `origins` (or the pin) has run out
+ * and the balancer would not choose it to stand in. Start-up and re-binding
+ * move off a dead account without asking about spend; this asks.
+ */
+export function standInAllowed(
+  serving: string,
+  origins: readonly (string | null)[],
+  view: ReplacementView,
+  nowMs: number = Date.now(),
+): boolean {
+  const accounts = listAccounts()
+  const stored = loadPersistedAccountSource()
+  // A live pin means exactly that account, spent or not.
+  if (serving === pinOf(liveSelection(stored, accounts, nowMs))) return true
+  const pin = pinOf(stored)
+  const ranOut = [pin, ...origins].some((source) => {
+    if (!source || source === serving) return false
+    const creds = accounts.find((a) => a.source === source)?.credentials
+    // An entry that never held a token was never in use.
+    if (!creds) return source === pin
+    return !!creds.accessToken && creds.expiresAt <= nowMs
+  })
+  return !ranOut || balancerAllows(serving, view)
+}
+
+/**
+ * With paid credit off, a request may go out on a spent account only when that
+ * account is pinned. The one rule for every send.
+ */
+export function wouldCharge(
+  source: string | null,
+  view: ReplacementView,
+): boolean {
+  if (!source) return false
+  if (view.useCredits !== false && getConfig().useCredits !== false)
+    return false
+  const stored = loadPersistedAccountSource()
+  if (source === pinOf(liveSelection(stored, listAccounts()))) return false
+  return includedSpent(quotaEntry(readQuotaCache(), source))
+}
+
+/** The accounts whose reading says they have nothing included left. */
+export function spentSources(): Set<string> {
+  const cache = readQuotaCache()
+  return new Set(
+    listAccounts()
+      .map((a) => a.source)
+      .filter((s) => includedSpent(quotaEntry(cache, s))),
+  )
+}
+
+/** Whether the balancer would choose `source` if it were the only one left. */
+export function balancerAllows(source: string, view: ReplacementView): boolean {
+  const others = listAccounts()
+    .map((a) => a.source)
+    .filter((s) => s !== source)
+  return replacementFor(new Set(others), view) === source
+}
+
+/**
+ * The stored selection, or null when it pins an account that is gone or cannot
+ * authenticate: a dead pin is a stale instruction, so the config decides.
+ */
+export function liveSelection(
+  persisted: string | null,
+  accounts: readonly ClaudeAccount[],
+  nowMs: number = Date.now(),
+): string | null {
+  const pin = pinOf(persisted)
+  if (!pin) return persisted
+  const account = accounts.find((a) => a.source === pin)
+  return account && credentialState(account, nowMs) !== "unusable"
+    ? persisted
+    : null
 }
 
 /**
@@ -86,6 +205,13 @@ export function resolveActiveConfig(
   cfg: ClaudeAuthConfig,
   persisted: string | null,
 ): { cfg: ClaudeAuthConfig; preset: string | null } {
+  const pin = pinOf(persisted)
+  // A pin is a selection of one. Folding the file's preset in under it is what
+  // made a pin outside that preset have no effect.
+  if (pin && cfg.pinBlocksRotation)
+    return { cfg: { ...cfg, accounts: [pin], pools: [] }, preset: null }
+  if (pin) cfg = { ...cfg, pinFirst: pin }
+
   const chosen = persisted?.startsWith(PRESET_PREFIX)
     ? persisted.slice(PRESET_PREFIX.length)
     : cfg.preset || null
@@ -117,6 +243,16 @@ export function resolveActiveConfig(
     cfg: {
       ...cfg,
       accountIds,
+      overflow: {
+        enabled: cfg.accounts,
+        placed: Object.values(cfg.presets).flatMap((p) => [
+          ...(p.accounts ?? []),
+          ...(p.pools ?? []).flatMap((t) => t.accounts),
+        ]),
+        lent: Object.keys(
+          (cfg.door as { accounts?: object } | undefined)?.accounts ?? {},
+        ),
+      },
       ...(preset.capMode ? { capMode: preset.capMode } : {}),
       ...(preset.strategy ? { strategy: preset.strategy } : {}),
       // Behaviour overrides: named on the preset, inherited when absent. The
@@ -183,7 +319,10 @@ export function describeSelection(
 
 /** The preset in force, or null. */
 export function activePreset(): string | null {
-  return resolveActiveConfig(getConfig(), loadPersistedAccountSource()).preset
+  return resolveActiveConfig(
+    getConfig(),
+    liveSelection(loadPersistedAccountSource(), listAccounts()),
+  ).preset
 }
 
 /**
@@ -236,7 +375,6 @@ export function maybeRotate(
   try {
     const persisted = loadPersistedAccountSource()
     const raw = getConfig()
-    const { cfg, preset } = resolveActiveConfig(raw, persisted)
 
     // Re-read on every call, so a selection changed from outside this process —
     // by an edit to the config file, or by an external CLI writing the
@@ -246,6 +384,41 @@ export function maybeRotate(
     const selection = `${persisted ?? ""}|${raw.preset}`
     const changed = lastSelection !== null && selection !== lastSelection
     lastSelection = selection
+
+    const wanted = pinOf(persisted)
+    if (changed && wanted && !listAccounts().some((a) => a.source === wanted)) {
+      // Pinned in the switcher right after a login this process has not seen.
+      refreshAccountsList(true)
+    }
+    const accounts = listAccounts()
+    const live = liveSelection(persisted, accounts)
+    const pin = pinOf(live)
+    const { cfg, preset } = resolveActiveConfig(raw, live)
+    const active = getActiveAccount()?.source ?? null
+
+    // A pin is obeyed, not balanced: the pinned account serves even when it is
+    // spent, and whatever moved the process off it is undone here.
+    const obeyed: Decision | undefined =
+      pin && active !== pin && (raw.pinBlocksRotation || changed || opts.force)
+        ? {
+            source: pin,
+            pool: "pinned",
+            strategy: cfg.strategy,
+            changed: true,
+            reason: "pinned by the operator",
+          }
+        : undefined
+    if (obeyed) {
+      setActiveAccountSource(obeyed.source)
+      log("pin_applied", { trigger, from: active, to: obeyed.source })
+      recordRotation({
+        from_account: active,
+        to_account: obeyed.source,
+        trigger,
+        strategy: obeyed.strategy,
+        pool: obeyed.pool,
+      })
+    }
     if (changed) {
       log("selection_changed", { trigger, selection, preset })
       // The status line cannot be rewritten mid-session, so without this a
@@ -262,6 +435,8 @@ export function maybeRotate(
       })
     }
 
+    if (obeyed) return obeyed
+
     // `autoSwitch` decides only whether the plugin moves on its OWN initiative.
     // An explicit selection — chosen now, or in force at start-up — is obeyed
     // either way, otherwise picking a preset would appear to do nothing.
@@ -269,21 +444,14 @@ export function maybeRotate(
 
     // A pin names one account. Moving off it would answer a question the
     // operator already answered, so threshold and refusal are ignored while one
-    // is set; an explicit change of selection still applies.
-    const pinned =
-      persisted !== null &&
-      persisted !== "" &&
-      persisted !== AUTO_SOURCE &&
-      !persisted.startsWith(PRESET_PREFIX)
-    if (pinned && cfg.pinBlocksRotation && !changed && !opts.force) {
+    // is set.
+    if (pin && cfg.pinBlocksRotation) {
       log("rotate_blocked_by_pin", { trigger, pinned: persisted })
       return undefined
     }
 
-    const accounts = listAccounts()
     if (accounts.length <= 1) return undefined
 
-    const active = getActiveAccount()?.source ?? null
     // Only `least-used` reads the usage log, so only it pays for it.
     const wantsUsage =
       cfg.strategy === "least-used" ||
@@ -530,11 +698,12 @@ export function selectionRecovery(nowMs: number = Date.now()): {
   next?: { name: string; at: number }
 } {
   try {
+    const accounts = listAccounts()
     const { cfg } = resolveActiveConfig(
       getConfig(),
-      loadPersistedAccountSource(),
+      liveSelection(loadPersistedAccountSource(), accounts, nowMs),
     )
-    const all = listAccounts().map((a) => ({
+    const all = accounts.map((a) => ({
       source: a.source,
       label: a.label,
       credential: credentialState(a, nowMs),
