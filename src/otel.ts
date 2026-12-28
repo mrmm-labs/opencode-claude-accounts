@@ -277,9 +277,25 @@ export class Exporter<T = Span> {
     // A missing collector must never slow or break a session: the spool is the only cost.
     const old = spool.read()
     let sent = 0
-    while (sent < old.length && (await this.send(c, old[sent]!))) sent++
+    while (sent < old.length) {
+      const line =
+        c.errorText === true ? old[sent]! : withoutErrorText(old[sent]!)
+      if (!(await this.send(c, line))) break
+      sent++
+    }
     if (sent) spool.consume(sent)
     if (sent < old.length || !(await this.send(c, body))) spool.append(body)
+  }
+}
+
+/** A batch spooled before error text was off by default can still carry it. */
+function withoutErrorText(body: string): string {
+  try {
+    return JSON.stringify(JSON.parse(body), (key, value) =>
+      key === "status" && value?.message ? { code: value.code } : value,
+    )
+  } catch {
+    return body
   }
 }
 
