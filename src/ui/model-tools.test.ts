@@ -56,7 +56,14 @@ describe("claude_child_model", () => {
 
   it("goes down alone, and up on approval or two failed checks", async () => {
     await call({ agent: "general", model: "claude-haiku-5-5" })
-    await call(dear, { askUser: async () => {} })
+    let asked = ""
+    await call(dear, {
+      askUser: async (input: { permission: string }) => {
+        asked = input.permission
+      },
+    })
+    // OpenCode 2 shows only this name in its prompt.
+    assert.match(asked, /^claude_model_step_up: \S+ -> claude-/)
     await call({ agent: "general", model: "claude-haiku-5-5" })
     await call({ ...dear, failed_runs: ["run-1", "run-2"] })
     assert.deepEqual(

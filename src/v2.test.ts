@@ -271,6 +271,7 @@ describe("v2 adapter", () => {
       return e.effect
     }
     assert.equal(rule(STEP_UP_ACTION, "allow"), "ask")
+    assert.equal(rule(`${STEP_UP_ACTION}: a -> b`, "allow"), "ask")
     assert.equal(rule(STEP_UP_ACTION, "deny"), "deny")
     assert.equal(rule("read", "allow"), "allow")
   })

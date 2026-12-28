@@ -535,7 +535,7 @@ export async function setup(ctx: Context, v1: V1Plugin) {
     let prompts = false
     if (permission?.assert && permission.hook) {
       await permission.hook("evaluate", (e) => {
-        if (e.action === STEP_UP_ACTION && e.effect === "allow")
+        if (e.action.startsWith(STEP_UP_ACTION) && e.effect === "allow")
           e.effect = "ask"
       })
       prompts = true

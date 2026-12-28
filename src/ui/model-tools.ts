@@ -82,7 +82,8 @@ export async function modelTools(deps: {
               "refused: this OpenCode version cannot be made to ask the user, so a more expensive model is not set here. The user can set it on the Models page.",
             )
           await ctx.askUser({
-            permission: STEP_UP_ACTION,
+            // OpenCode 2 shows only the name of an action it does not know.
+            permission: `${STEP_UP_ACTION}: ${args.agent} -> ${args.model}`,
             patterns: [`${args.agent} -> ${args.model}`],
             always: [],
             metadata: { from, to: args.model, reason: args.reason },
