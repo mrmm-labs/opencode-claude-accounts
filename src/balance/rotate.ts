@@ -41,6 +41,7 @@ import type { ClaudeAccount } from "../keychain.ts"
 import {
   type HeaderLike,
   bindingWindow,
+  includedSpent,
   parseQuotaHeaders,
   quotaEntry,
   readQuotaCache,
@@ -139,6 +140,32 @@ export function standInAllowed(
     return !!creds.accessToken && creds.expiresAt <= nowMs
   })
   return !ranOut || balancerAllows(serving, view)
+}
+
+/**
+ * With paid credit off, a request may go out on a spent account only when that
+ * account is pinned. The one rule for every send.
+ */
+export function wouldCharge(
+  source: string | null,
+  view: ReplacementView,
+): boolean {
+  if (!source) return false
+  if (view.useCredits !== false && getConfig().useCredits !== false)
+    return false
+  const stored = loadPersistedAccountSource()
+  if (source === pinOf(liveSelection(stored, listAccounts()))) return false
+  return includedSpent(quotaEntry(readQuotaCache(), source))
+}
+
+/** The accounts whose reading says they have nothing included left. */
+export function spentSources(): Set<string> {
+  const cache = readQuotaCache()
+  return new Set(
+    listAccounts()
+      .map((a) => a.source)
+      .filter((s) => includedSpent(quotaEntry(cache, s))),
+  )
 }
 
 /** Whether the balancer would choose `source` if it were the only one left. */

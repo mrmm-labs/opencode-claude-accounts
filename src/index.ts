@@ -11,6 +11,10 @@ import {
   formatQuotaPrefix,
   maybeRotate,
   standInAllowed,
+  replacementFor,
+  spentSources,
+  wouldCharge,
+  includedSpent,
   balancerAllows,
   selectionRecovery,
   noteRejection,
@@ -266,6 +270,9 @@ export async function withSpentRetry(
     ...(upstream !== undefined ? { upstream } : {}),
   }
 }
+
+const NO_CREDIT =
+  "Nothing was sent: paid credit is off and no allowed account has allowance left."
 
 // Server-side context editing is disabled for the rest of the process once the
 // API rejects it, so a run on a model or account that lacks the beta recovers
@@ -966,7 +973,7 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            const latest = sessionCreds ?? getCachedCredentials()
+            let latest = sessionCreds ?? getCachedCredentials()
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -1011,6 +1018,36 @@ const plugin: PluginWithOptions = async (
               throw new Error(
                 "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
               )
+            }
+
+            // One refusal for every send that would charge. It keeps an upstream
+            // answer's headers, so a refused 429 can still rotate the account.
+            const refusals = new WeakSet<Response>()
+            const refuse = async (
+              upstream = new Response(null, { status: 429 }),
+            ): Promise<Response> => {
+              log("fetch_refused_no_credit", { source: servingSource })
+              lookForNewLogin()
+              const plan = spentRetryNow()
+              const { response } = await withSpentRetry(upstream, {
+                ...plan,
+                message: `${NO_CREDIT} ${plan.message}`,
+              })
+              refusals.add(response)
+              return response
+            }
+
+            // Paid credit off is a hard stop: move to an allowed account with
+            // allowance left, or send nothing.
+            const view = replacementView(ocSessionId)
+            if (wouldCharge(servingSource, view)) {
+              const next = replacementFor(spentSources(), view)
+              const account = listAccounts().find((a) => a.source === next)
+              const creds = account && refreshIfNeeded(account, 60_000, null)
+              if (!creds || creds.expiresAt <= Date.now()) return refuse()
+              latest = creds
+              servingSource = next
+              steps.push("no-credit")
             }
 
             const requestInit = init ?? {}
@@ -1186,12 +1223,30 @@ const plugin: PluginWithOptions = async (
                 )
               }
               lastSent = { body: out, headers: sendHeaders }
-              return fetchWithRetry(requestUrl, {
-                ...requestInit,
-                body: out,
-                headers: sendHeaders,
-              })
+              return sendAllowed(out, sendHeaders)
             }
+            // The one place that sends. Every attempt is checked, including
+            // fetchWithRetry's own, against what the previous one reported.
+            const sendAllowed = (
+              sendBody: BodyInit | null | undefined,
+              sendHeaders: Headers,
+            ): Promise<Response> =>
+              fetchWithRetry(
+                requestUrl,
+                { ...requestInit, body: sendBody, headers: sendHeaders },
+                undefined,
+                async (url, attempt) => {
+                  const charges = () =>
+                    wouldCharge(servingSource, replacementView(ocSessionId))
+                  if (charges()) return refuse()
+                  const res = await fetch(url, attempt)
+                  const quota = parseQuotaHeaders(res.headers)
+                  if (servingSource && includedSpent(quota))
+                    writeQuotaForAccount(servingSource, quota!)
+                  const retried = res.status === 429 || res.status === 529
+                  return retried && charges() ? refuse(res) : res
+                },
+              )
 
             // Every retry keeps this request's account. The active one may be
             // another by now, and possibly spent.
@@ -1446,7 +1501,7 @@ const plugin: PluginWithOptions = async (
             // Still refused after rotating: the pool is spent, not congested.
             // Tell OpenCode when the next account is really back, and retry
             // within a minute so a reset or an added account is picked up.
-            if (response.status === 429) {
+            if (response.status === 429 && !refusals.has(response)) {
               const raw = parseInt(
                 response.headers.get("retry-after") ?? "",
                 10,
@@ -1475,12 +1530,7 @@ const plugin: PluginWithOptions = async (
               const hooked = await runResponse(
                 response,
                 { ...hookCtx, ...lastSent },
-                (resendBody, resendHeaders) =>
-                  fetchWithRetry(requestUrl, {
-                    ...requestInit,
-                    body: resendBody,
-                    headers: resendHeaders,
-                  }),
+                sendAllowed,
                 hookStats,
               )
               if (hooked !== response) {
