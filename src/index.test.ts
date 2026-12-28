@@ -12,6 +12,8 @@ import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
 import { before, describe, it } from "node:test"
 import { pathToFileURL } from "node:url"
+import { modelLiteral, setJsoncValue } from "./config-edit.ts"
+import { recordStep } from "./models.ts"
 
 interface ClaudeCredentials {
   accessToken: string
@@ -2477,7 +2479,9 @@ describe("hooks for other plugins", () => {
       fetch: (url: string, init?: RequestInit) => Promise<Response>
       sent: Sent[]
       registry: Registry
+      plugin: { event: (input: unknown) => Promise<void> }
     }) => Promise<void>,
+    seed?: () => Promise<void>,
   ): Promise<void> {
     const originalHome = process.env.HOME
     const originalFetch = globalThis.fetch
@@ -2488,6 +2492,7 @@ describe("hooks for other plugins", () => {
     ;(globalThis as Record<string, unknown>)[KEY] = registry
     const sent: Sent[] = []
     try {
+      await seed?.()
       const { helpersModule } = await loadHelpersWithCountingKeychain(
         Date.now() + 10 * 60_000,
       )
@@ -2515,7 +2520,12 @@ describe("hooks for other plugins", () => {
         }),
         { models: {} },
       )
-      await run({ fetch: authConfig.fetch, sent, registry })
+      await run({
+        fetch: authConfig.fetch,
+        sent,
+        registry,
+        plugin: plugin as never,
+      })
     } finally {
       delete (globalThis as Record<string, unknown>)[KEY]
       globalThis.fetch = originalFetch
@@ -2526,6 +2536,92 @@ describe("hooks for other plugins", () => {
 
   const ok = () => new Response("{}", { status: 200 })
   const post = (body = BODY): RequestInit => ({ method: "POST", body })
+  const as = (agent: string, session: string): RequestInit => ({
+    ...post(),
+    headers: {
+      "x-claude-auth-agent": agent,
+      "x-claude-auth-session": session,
+    },
+  })
+  const file = async (path: string, text: string) => {
+    const full = join(process.env.HOME!, path)
+    await mkdir(dirname(full), { recursive: true })
+    await writeFile(full, text, "utf8")
+  }
+
+  it("a changed model row is used by the next request, also for a child", async () => {
+    const seed = () =>
+      file(
+        ".config/opencode/claude-auth.jsonc",
+        `{ "configReloadInterval": "1ms", "agentModels": {} }`,
+      )
+    await withPlugin(
+      ok,
+      async ({ fetch, sent, plugin }) => {
+        const config = ".config/opencode/claude-auth.jsonc"
+        let text = `{ "configReloadInterval": "1ms", "agentModels": {} }`
+        const set = async (model: string) => {
+          const next = modelLiteral(text, "agentModels", "general", model, [
+            "general",
+          ])
+          assert.ok("literal" in next)
+          text = setJsoncValue(text, "agentModels", next.literal)!
+          await file(config, text)
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        const used = async (session: string) => {
+          await (await fetch(MESSAGES, as("general", session))).text()
+          return JSON.parse(sent.at(-1)!.body).model
+        }
+        await plugin.event({
+          event: {
+            type: "session.created",
+            properties: { info: { id: "child", parentID: "parent" } },
+          },
+        })
+        await set("claude-sonnet-5-5")
+        assert.equal(await used("child"), "claude-sonnet-5-5")
+        await set("claude-haiku-5-5")
+        assert.equal(await used("child"), "claude-haiku-5-5")
+        recordStep({
+          at: new Date().toISOString(),
+          session: "parent",
+          agent: "general",
+          model: "claude-opus-5-5",
+          up: true,
+          how: "user approved",
+          reason: "test",
+        })
+        assert.equal(await used("child"), "claude-opus-5-5")
+        assert.equal(await used("parent"), "claude-haiku-5-5")
+      },
+      seed,
+    )
+  })
+
+  it("refuses quick_task paid credit, and lets the main chat through", async () => {
+    await withPlugin(ok, async ({ fetch, sent }) => {
+      await file(
+        ".local/share/opencode/claude-auth/quota.json",
+        JSON.stringify({
+          "Claude Code-credentials": {
+            observedAt: Math.floor(Date.now() / 1000),
+            fiveHour: {
+              utilization: 1,
+              resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        }),
+      )
+      await assert.rejects(
+        fetch(MESSAGES, as("quick_task", "s")),
+        /does not spend paid credit/,
+      )
+      assert.equal(sent.length, 0)
+      await (await fetch(MESSAGES, as("general", "s"))).text()
+      assert.equal(sent.length, 1)
+    })
+  })
 
   it("a before hook's body and header changes reach fetch", async () => {
     await withPlugin(ok, async ({ fetch, sent, registry }) => {

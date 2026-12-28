@@ -28,6 +28,7 @@ import { si, type Row } from "./tokens.ts"
 export const AREA_SEP = " \u203a " // › with spaces
 
 export type Area =
+  | "Models"
   | "Accounts"
   | "Presets"
   | "Usage"

@@ -17,6 +17,7 @@ import {
   noteSuccess,
   parseQuotaHeaders,
   quotaForAccount,
+  quotaEntry,
   readQuotaCache,
   SESSION_HEADER,
   AGENT_HEADER,
@@ -76,6 +77,8 @@ import {
   getMaxRetryDelayMs,
 } from "./request.ts"
 import { pinAgentModel, prepareBody } from "./request-body.ts"
+import { includedSpent, pinsFor, QUICK_AGENT } from "./models.ts"
+import type { QuickFetch } from "./quick-task.ts"
 import { trimPrompt } from "./prompt-trim.ts"
 import { newHookStats, runBefore, runResponse } from "./hooks.ts"
 import { spawnWarning } from "./ui/capacity-warn.ts"
@@ -729,9 +732,24 @@ const plugin: PluginWithOptions = async (
   // runs once, at init, and a failure to load costs the tools rather than the
   // plugin.
   let registeredTools: Record<string, unknown> | undefined
+  // quick_task sends through the loader's fetch, so it is balanced like any other request.
+  let ownFetch: QuickFetch | undefined
   if (getConfig().tools) {
     try {
-      registeredTools = (await import("./ui/tools.ts")).claudeAccountsTools
+      registeredTools = {
+        ...(await import("./ui/tools.ts")).claudeAccountsTools,
+        ...(await (
+          await import("./ui/model-tools.ts")
+        ).modelTools({
+          fetch: () => ownFetch,
+          agents: async () => {
+            const res = (await (
+              client as unknown as { app: { agents(): Promise<unknown> } }
+            ).app.agents()) as { data?: Array<{ id?: string; name: string }> }
+            return (res.data ?? []).map((a) => a.id ?? a.name)
+          },
+        })),
+      }
       log("tools_registered", { names: Object.keys(registeredTools) })
     } catch (err) {
       log("tools_register_failed", {
@@ -933,7 +951,7 @@ const plugin: PluginWithOptions = async (
           modelCount: Object.keys(provider.models).length,
         })
 
-        return {
+        const loaded = {
           apiKey: "",
           baseURL: "https://api.anthropic.com/v1",
           async fetch(input: RequestInfo | URL, init?: RequestInit) {
@@ -1014,7 +1032,10 @@ const plugin: PluginWithOptions = async (
             const pinnedFrom = pinAgentModel(
               parsedBody,
               agent,
-              getConfig().agentModels,
+              pinsFor(
+                getConfig().agentModels,
+                ocSessionId ? tracer.meta.get(ocSessionId)?.parent : undefined,
+              ),
             )
             if (pinnedFrom) {
               steps.push("agent-model")
@@ -1156,10 +1177,22 @@ const plugin: PluginWithOptions = async (
               body: BodyInit | null | undefined
               headers: Headers
             } = { body, headers }
+            // quick_task is a side job: it never goes out on paid credit, not even
+            // on the account a 429 rotated to.
+            const assertFree = () => {
+              if (
+                agent === QUICK_AGENT &&
+                includedSpent(quotaEntry(readQuotaCache(), servingSource))
+              )
+                throw new Error(
+                  "quick_task refused: the serving account has no included allowance left, and quick_task does not spend paid credit",
+                )
+            }
             const send = async (
               sendBody: BodyInit | null | undefined,
               sendHeaders: Headers,
             ): Promise<Response> => {
+              assertFree()
               let out = sendBody
               if (hookable && typeof sendBody === "string") {
                 out = await runBefore(
@@ -1449,12 +1482,14 @@ const plugin: PluginWithOptions = async (
               const hooked = await runResponse(
                 response,
                 { ...hookCtx, ...lastSent },
-                (resendBody, resendHeaders) =>
-                  fetchWithRetry(requestUrl, {
+                (resendBody, resendHeaders) => {
+                  assertFree()
+                  return fetchWithRetry(requestUrl, {
                     ...requestInit,
                     body: resendBody,
                     headers: resendHeaders,
-                  }),
+                  })
+                },
                 hookStats,
               )
               if (hooked !== response) {
@@ -1720,6 +1755,8 @@ const plugin: PluginWithOptions = async (
             return response
           },
         }
+        ownFetch = loaded.fetch
+        return loaded
       },
       methods: [
         {

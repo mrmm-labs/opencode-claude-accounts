@@ -1108,6 +1108,7 @@ true, because ten keys had previously drifted into being file-only.
 | `capacityWarn`           | `CLAUDE_AUTH_CAPACITY_WARN`                   |
 | `contextLimit`           | `CLAUDE_AUTH_CONTEXT_LIMIT`                   |
 | `agentModels`            | `CLAUDE_AUTH_AGENT_MODELS` (JSON)             |
+| `quickTaskModels`        | `CLAUDE_AUTH_QUICK_TASK_MODELS` (JSON)        |
 | `promptSections`         | `CLAUDE_AUTH_PROMPT_SECTIONS` (JSON)          |
 | `promptTrim`             | `CLAUDE_AUTH_PROMPT_TRIM` (JSON)              |
 | `volatileSystemPrefixes` | `CLAUDE_AUTH_VOLATILE_SYSTEM_PREFIXES` (JSON) |
@@ -1221,6 +1222,36 @@ model, rewritten on the request that goes out, so the pin cannot be skipped:
 
 Each rewrite is logged as `agent_model_pinned`. OpenCode's own cost figures
 still use the model it chose, not the one sent.
+
+## Model per task
+
+The **Claude › Models › Model per task** palette command lists one row per
+agent and one per `quick_task` kind. Picking a model writes it to `agentModels`
+or `quickTaskModels` in the global config, comments kept, and the next request
+uses it. No row is set by default.
+
+```jsonc
+// ~/.config/opencode/claude-auth.jsonc
+{
+  "quickTaskModels": { "log_summary": "claude-haiku-4-5" },
+}
+```
+
+**`quick_task`** reads one file or text with a small model
+(`claude-haiku-5-5` unless configured) and returns only the answer, so the
+input never enters the caller's context. Kinds: `log_summary`,
+`commit_message`, `pr_description` (both need a `reason`) and `web_summary`.
+Input is limited to 400000 bytes. Files go through OpenCode's read permission.
+It is refused when the serving account's 5h or 7d allowance is spent, as far as
+the last quota reading shows.
+
+**`claude_child_model`** lets an agent set the model its own subagents use, for
+that session only. A cheaper model applies at once. A more expensive one prompts
+the user, unless the agent names two failed checks (it names them; nothing
+verifies them). The prompt needs OpenCode 2; elsewhere the tool refuses to go
+up. Every step up is listed on the Models page.
+
+Both tools are turned off by `"tools": false`.
 
 ## Trimming the prompt for subagents
 

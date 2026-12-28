@@ -27,6 +27,7 @@
  * `preset` is the one list that cannot be written down here, because it is
  * whatever the user configured; optionsFor() reads it at open time.
  */
+import { isModel, isQuickKind } from "./models.ts"
 import { STRATEGIES } from "./balance/index.ts"
 import { parseDuration, parseRatio } from "./config.ts"
 
@@ -571,4 +572,37 @@ export function validateValue(
   }
 
   return { ok: true, literal: toLiteral(e.kind, trimmed) }
+}
+
+export type ModelKey = "agentModels" | "quickTaskModels"
+
+/**
+ * The new literal for `key` in a JSONC config, with one row changed and the
+ * comments inside the object kept. Unknown names change nothing.
+ */
+export function modelLiteral(
+  text: string,
+  key: ModelKey,
+  name: string,
+  model: string,
+  agents: readonly string[],
+): { literal: string } | { reason: string } {
+  if (!isModel(model)) return { reason: `unknown model "${model}"` }
+  if (key === "agentModels" ? !agents.includes(name) : !isQuickKind(name))
+    return { reason: `unknown agent or task "${name}"` }
+  const mark = '"__models__"'
+  const probe = setJsoncValue(text, key, mark)
+  if (!probe) return { reason: `cannot edit ${key} safely; edit the file` }
+  const at = probe.indexOf(mark)
+  const head = probe.slice(0, at)
+  const tail = probe.slice(at + mark.length)
+  const fresh = JSON.stringify({ [name]: model })
+  // The key was absent: the probe added it, so the text does not wrap the mark.
+  if (!text.startsWith(head) || !text.endsWith(tail)) return { literal: fresh }
+  const old = text.slice(at, text.length - tail.length)
+  if (!old.startsWith("{") || /^\{\s*\}$/.test(old)) return { literal: fresh }
+  const literal = setJsoncValue(old, name, JSON.stringify(model))
+  return literal
+    ? { literal }
+    : { reason: `cannot edit ${key} safely; edit the file` }
 }

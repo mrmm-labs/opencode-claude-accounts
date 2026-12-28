@@ -26,6 +26,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { STEP_UP_ACTION } from "./models.ts"
 import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
 import type { Plugin as V2Plugin } from "@opencode/plugin"
 import { z } from "zod"
@@ -169,6 +170,15 @@ async function startProxy(claudeFetch: ClaudeFetch): Promise<{
   }
 }
 
+/** `ctx.permission`; older hosts have no `assert`. */
+type PermissionLike = {
+  assert?: (input: Record<string, unknown>) => Promise<void>
+  hook?: (
+    name: "evaluate",
+    callback: (e: { action: string; effect: string }) => void,
+  ) => Promise<unknown>
+}
+
 /** The V1 switcher's select prompt, as a V2 form field. */
 function accountForm(hooks: V1Hooks) {
   const method = hooks.auth?.methods?.[0] as
@@ -205,6 +215,9 @@ export async function setup(ctx: Context, v1: V1Plugin) {
     directory: ctx.location.directory,
     worktree: ctx.location.project?.directory ?? ctx.location.directory,
     client: {
+      app: {
+        agents: async () => ctx.agent.list(),
+      },
       tui: {
         showToast: async (input: {
           body?: { title?: string; message?: string }
@@ -515,6 +528,51 @@ export async function setup(ctx: Context, v1: V1Plugin) {
       >
     | undefined
   if (tools) {
+    const permission = (ctx as unknown as { permission?: PermissionLike })
+      .permission
+    // A default "allow *" rule would let a step up through unasked, so this
+    // one action is turned back into a prompt.
+    let prompts = false
+    if (permission?.assert && permission.hook) {
+      await permission.hook("evaluate", (e) => {
+        if (e.action === STEP_UP_ACTION && e.effect === "allow")
+          e.effect = "ask"
+      })
+      prompts = true
+    }
+    const toolContext = (raw: unknown) => {
+      const c = raw as {
+        sessionID: string
+        agent: string
+        messageID: string
+        id: string
+        signal?: AbortSignal
+      }
+      const base = {
+        sessionID: c.sessionID,
+        agent: c.agent,
+        messageID: c.messageID,
+        callID: c.id,
+        directory: shim.directory,
+        worktree: shim.worktree,
+        abort: c.signal,
+      }
+      if (!permission?.assert) return base
+      const ask = async (input: {
+        permission: string
+        patterns: string[]
+        metadata: Record<string, unknown>
+      }) =>
+        permission.assert!({
+          sessionID: c.sessionID,
+          agent: c.agent,
+          action: input.permission,
+          resources: input.patterns,
+          metadata: input.metadata,
+          source: { type: "tool", messageID: c.messageID, id: c.id },
+        })
+      return { ...base, ask, ...(prompts ? { askUser: ask } : {}) }
+    }
     await ctx.tool.transform((editor) => {
       for (const [name, def] of Object.entries(tools)) {
         editor.add({
@@ -522,7 +580,7 @@ export async function setup(ctx: Context, v1: V1Plugin) {
           description: def.description,
           input: z.object(def.args),
           execute: async (input: unknown, context: unknown) => {
-            const result = await def.execute(input, context)
+            const result = await def.execute(input, toolContext(context))
             return {
               content:
                 typeof result === "string" ? result : JSON.stringify(result),

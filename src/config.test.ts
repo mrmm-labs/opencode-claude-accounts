@@ -427,6 +427,7 @@ describe("config surface coverage", () => {
     contextEditing: '{"trigger":120000,"keep":4}',
     weights: '{"Acme 1":3}',
     accountNames: '{"Acme 1":"Team 1"}',
+    quickTaskModels: '{"log_summary":"claude-haiku-4-5"}',
     agentModels: '{"general":"claude-sonnet-5-5"}',
     promptSections: '["Instructions from: ","MODE ACTIVE"]',
     promptTrim: '{"*":["MODE ACTIVE"],"build":[]}',

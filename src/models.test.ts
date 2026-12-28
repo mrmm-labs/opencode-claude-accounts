@@ -1,0 +1,105 @@
+import assert from "node:assert/strict"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { describe, it } from "node:test"
+
+import { modelLiteral } from "./config-edit.ts"
+import {
+  includedSpent,
+  isStepUp,
+  modelRows,
+  pinsFor,
+  readSteps,
+  recordStep,
+} from "./models.ts"
+
+const TABLE = `{
+  // keep me
+  "agentModels": {
+    // and me
+    "general": "claude-sonnet-5-5",
+    "reviewer": "claude-opus-5-5"
+  },
+  "strategy": "sticky"
+}`
+
+describe("modelLiteral", () => {
+  const change = (text: string, name: string, model: string) =>
+    modelLiteral(text, "agentModels", name, model, ["general", "builder"])
+
+  it("changes one row and keeps the comments", () => {
+    assert.deepEqual(change(TABLE, "general", "claude-haiku-5-5"), {
+      literal: `{
+    // and me
+    "general": "claude-haiku-5-5",
+    "reviewer": "claude-opus-5-5"
+  }`,
+    })
+  })
+
+  it("starts the key when it is missing or empty", () => {
+    for (const text of [`{ "strategy": "sticky" }`, `{ "agentModels": {} }`])
+      assert.deepEqual(change(text, "builder", "claude-haiku-5-5"), {
+        literal: `{"builder":"claude-haiku-5-5"}`,
+      })
+  })
+
+  it("refuses unknown names", () => {
+    for (const [name, model] of [
+      ["general", "claude-sonet-5-5"],
+      ["genral", "claude-haiku-5-5"],
+    ])
+      assert.ok("reason" in change(TABLE, name!, model!))
+    assert.ok(
+      "reason" in
+        modelLiteral(TABLE, "quickTaskModels", "x", "claude-haiku-5-5", []),
+    )
+  })
+})
+
+describe("models", () => {
+  it("counts only a dearer model as a step up", () => {
+    assert.equal(isStepUp("claude-sonnet-5-5", "claude-opus-5-5"), true)
+    assert.equal(isStepUp("claude-opus-5-5", "claude-sonnet-5-5"), false)
+    assert.equal(isStepUp(undefined, "claude-haiku-5-5"), false)
+    assert.equal(isStepUp(undefined, "claude-sonnet-5-5"), true)
+  })
+
+  it("sees a spent allowance only while its window is open", () => {
+    const q = (utilization: number, resetsAt: number) => ({
+      observedAt: 0,
+      fiveHour: { utilization, resetsAt },
+    })
+    assert.equal(includedSpent(q(1, 200), 100), true)
+    assert.equal(includedSpent(q(1, 50), 100), false)
+    assert.equal(includedSpent(q(0.9, 200), 100), false)
+    assert.equal(includedSpent(undefined, 100), false)
+  })
+
+  it("applies a session's steps to its own children only", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "steps-")), "s.jsonl")
+    recordStep(
+      {
+        at: "2026-01-01T00:00:00Z",
+        session: "p",
+        agent: "general",
+        model: "claude-opus-5-5",
+        up: true,
+        how: "user approved",
+        reason: "hard",
+      },
+      path,
+    )
+    const table = { general: "claude-haiku-5-5" }
+    assert.equal(pinsFor(table, "p", path).general, "claude-opus-5-5")
+    assert.equal(pinsFor(table, "other", path).general, "claude-haiku-5-5")
+    assert.equal(pinsFor(table, undefined, path).general, "claude-haiku-5-5")
+    const rows = modelRows(
+      { agentModels: table, quickTaskModels: {} },
+      ["general"],
+      readSteps(path),
+    )
+    assert.equal(rows.at(-1)?.category, "Steps up")
+  })
+})

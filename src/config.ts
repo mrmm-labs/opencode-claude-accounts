@@ -20,6 +20,7 @@
 
 import { type CaptureLevel, isCaptureLevel } from "./introspect.ts"
 import type { OtelConfig } from "./otel.ts"
+import { isModel, isQuickKind } from "./models.ts"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -762,6 +763,8 @@ export type ClaudeAuthConfig = {
    * its parent's model instead of the one the agent declares.
    */
   agentModels: Record<string, string>
+  /** The model of each `quick_task` kind; a kind left out uses claude-haiku-5-5. */
+  quickTaskModels: Record<string, string>
   /**
    * Lines that start a prompt section, for `promptTrim`. OpenCode's own
    * instruction files start with "Instructions from: "; add the first line of
@@ -845,6 +848,7 @@ export const DEFAULT_CONFIG: ClaudeAuthConfig = {
   ejectFor: 5 * 60_000,
   accountNames: {},
   agentModels: {},
+  quickTaskModels: {},
   promptSections: [
     "Instructions from: ",
     "Here is some useful information about the environment you are running in:",
@@ -1078,6 +1082,11 @@ export function sanitize(raw: unknown): Partial<ClaudeAuthConfig> {
       Object.entries(pins).map(([a, m]) => [a, m.replace(/^anthropic\//, "")]),
     )
 
+  const quick = Object.entries(parseAccountNames(r.quickTaskModels) ?? {})
+    .map(([k, m]) => [k, m.replace(/^anthropic\//, "")] as const)
+    .filter(([k, m]) => isQuickKind(k) && isModel(m))
+  if (quick.length) out.quickTaskModels = Object.fromEntries(quick)
+
   const strings = (v: unknown): string[] | undefined =>
     Array.isArray(v) && v.every((s) => typeof s === "string" && s.length > 0)
       ? (v as string[])
@@ -1259,6 +1268,13 @@ const ENV_PARSERS: Record<string, EnvParser> = {
   accountNames: (v) => {
     try {
       return parseAccountNames(JSON.parse(v))
+    } catch {
+      return undefined
+    }
+  },
+  quickTaskModels: (v) => {
+    try {
+      return sanitize({ quickTaskModels: JSON.parse(v) }).quickTaskModels
     } catch {
       return undefined
     }

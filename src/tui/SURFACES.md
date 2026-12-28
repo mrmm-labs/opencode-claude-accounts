@@ -138,6 +138,12 @@ Every palette command is titled through `paletteTitle(area, verb)`
 (`Claude › <Area> › <Verb>`), and a result toast through `toastResult(thing,
 result, reason)` (`Preset rr-12 not saved: name already used`).
 
+## Models page (tui/claude-auth-tui.tsx)
+
+Rows come from `modelRows` (src/models.ts): agents, `quick_task` kinds, then
+the last ten steps up. A pick goes through `modelLiteral` (src/config-edit.ts)
+and the same surgical write as Settings.
+
 ## Colour
 
 `Health` (src/tui/chip.ts:162) maps to a theme colour in

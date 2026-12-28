@@ -191,6 +191,7 @@ function adapt(ctx: Context): TuiPluginApi {
     },
   }
   const client = {
+    app: { agents: async () => ctx.client.agent.list() },
     session: {
       // V1 sent parts; V2 takes the prompt text directly.
       promptAsync: (input: { sessionID: string; parts: { text: string }[] }) =>
