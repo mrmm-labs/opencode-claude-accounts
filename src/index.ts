@@ -11,6 +11,7 @@ import {
   formatQuotaPrefix,
   maybeRotate,
   standInAllowed,
+  balancerAllows,
   selectionRecovery,
   noteRejection,
   spentRetryNow,
@@ -1432,11 +1433,19 @@ const plugin: PluginWithOptions = async (
               const refusedSource = servingSource
               const rotated = noteRejection(refusedSource, response.headers)
               const rotatedCreds = rotated ? getCachedCredentials() : null
-              if (rotatedCreds && rotatedCreds.accessToken !== token) {
-                servingSource = credentialOwner(
-                  rotatedCreds,
-                  rotated?.source ?? servingSource,
-                )
+              const owner =
+                rotatedCreds &&
+                credentialOwner(rotatedCreds, rotated?.source ?? servingSource)
+              // The rotation is global: this session may have declined credits
+              // or reserve that the new account would spend.
+              if (
+                rotatedCreds &&
+                rotatedCreds.accessToken !== token &&
+                rotatedCreds.expiresAt > Date.now() &&
+                owner &&
+                balancerAllows(owner, replacementView(ocSessionId))
+              ) {
+                servingSource = owner
                 token = rotatedCreds.accessToken
                 steps.push(
                   `rotate:${accountKey(refusedSource ?? "?")}>${accountKey(servingSource ?? "?")}`,
