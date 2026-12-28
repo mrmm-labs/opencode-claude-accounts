@@ -81,7 +81,12 @@ export function pinOf(persisted: string | null): string | null {
     : null
 }
 
-export type ReplacementView = { useCredits?: false; allowReserve?: boolean }
+export type ReplacementView = {
+  useCredits?: false
+  allowReserve?: boolean
+  /** A side job: no paid credit, whatever the config or a pin says. */
+  neverPaid?: true
+}
 
 /**
  * The account the balancer lets stand in for the unusable ones, or null. A pin
@@ -151,10 +156,12 @@ export function wouldCharge(
   view: ReplacementView,
 ): boolean {
   if (!source) return false
-  if (view.useCredits !== false && getConfig().useCredits !== false)
-    return false
-  const stored = loadPersistedAccountSource()
-  if (source === pinOf(liveSelection(stored, listAccounts()))) return false
+  if (!view.neverPaid) {
+    if (view.useCredits !== false && getConfig().useCredits !== false)
+      return false
+    const stored = loadPersistedAccountSource()
+    if (source === pinOf(liveSelection(stored, listAccounts()))) return false
+  }
   return includedSpent(quotaEntry(readQuotaCache(), source))
 }
 

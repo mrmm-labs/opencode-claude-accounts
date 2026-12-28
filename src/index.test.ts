@@ -3173,10 +3173,9 @@ describe("hooks for other plugins", () => {
           },
         }),
       )
-      await assert.rejects(
-        fetch(MESSAGES, as("quick_task", "s")),
-        /does not spend paid credit/,
-      )
+      const res = await fetch(MESSAGES, as("quick_task", "s"))
+      assert.equal(res.status, 429)
+      assert.match(await res.text(), /does not spend paid credit/)
       assert.equal(sent.length, 0)
       await (await fetch(MESSAGES, as("general", "s"))).text()
       assert.equal(sent.length, 1)
@@ -3198,10 +3197,7 @@ describe("hooks for other plugins", () => {
     await withPlugin(spent, async ({ fetch, sent, registry }) => {
       let again = ""
       registry.response.push(async (res: Response, ctx: any) => {
-        again = await ctx.resend(ctx.body).then(
-          () => "sent",
-          (e: Error) => e.message,
-        )
+        again = await (await ctx.resend(ctx.body)).text()
         return res
       })
       await (await fetch(MESSAGES, as("quick_task", "s"))).text()
@@ -3442,6 +3438,7 @@ describe("hooks for other plugins", () => {
     shared?: boolean
     /** A third account, only there when set. */
     c?: Reading
+    agent?: "quick_task"
   }
 
   async function sendIn(
@@ -3548,7 +3545,10 @@ describe("hooks for other plugins", () => {
           "https://api.anthropic.com/v1/messages",
           {
             method: "POST",
-            headers: { "x-claude-auth-session": "s" },
+            headers: {
+              "x-claude-auth-session": "s",
+              ...(state.agent ? { "x-claude-auth-agent": state.agent } : {}),
+            },
             body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
           },
         )
@@ -3807,5 +3807,45 @@ describe("hooks for other plugins", () => {
       delete g.__claudeAccountsHooks
       Date.now = clock
     }
+  })
+
+  // Paid credit is on for everyone else: quick_task still never uses it.
+  const quick: State = {
+    ...plain,
+    a: "fine",
+    deniedBy: "nobody",
+    agent: "quick_task",
+  }
+  const refused = /quick_task .*does not spend paid credit/
+
+  it("does not retry a quick_task on an account a 429 reports spent", async () => {
+    const got = await sendIn(quick, () => reply(429, "spent", "1"))
+    assert.deepEqual(got.sent, ["acct-a"])
+    assert.equal(got.status, 429)
+    assert.match(got.text, refused)
+  })
+
+  it("moves a quick_task off a spent account, but never off a pin", async () => {
+    const free = { ...quick, a: "spent5" as const, b: "fine" as const }
+    assert.deepEqual((await sendIn(free)).sent, ["acct-b"])
+    const pinned = await sendIn({ ...free, pin: "acct-a" })
+    assert.deepEqual(pinned.sent, [])
+    assert.match(pinned.text, refused)
+  })
+
+  it("does not renew a spent account through the CLI for a quick_task", async () => {
+    const state: State = {
+      ...quick,
+      a: "spent5",
+      b: "spent7",
+      expired: "both",
+      // No per-session binding: the request takes the active account.
+      shared: true,
+    }
+    const paid = await sendIn({ ...state, agent: undefined })
+    assert.equal(paid.cliRuns > 0, true)
+    const got = await sendIn(state)
+    assert.equal(got.cliRuns, 0)
+    assert.deepEqual(got.sent, [])
   })
 })

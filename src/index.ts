@@ -19,6 +19,7 @@ import {
   balancerAllows,
   selectionRecovery,
   noteRejection,
+  pinOf,
   spentRetryNow,
   clearSpentSince,
   noteSuccess,
@@ -281,6 +282,9 @@ export async function withSpentRetry(
 
 const NO_CREDIT =
   "Nothing was sent: paid credit is off and no allowed account has allowance left."
+
+const QUICK_REFUSED =
+  "quick_task refused: nothing was sent, no allowed account has allowance left and quick_task does not spend paid credit."
 
 // Server-side context editing is disabled for the rest of the process once the
 // API rejects it, so a run on a model or account that lacks the beta recovers
@@ -991,10 +995,15 @@ const plugin: PluginWithOptions = async (
             const ocSessionId = new Headers(
               (init?.headers ?? {}) as HeadersInit,
             ).get(SESSION_HEADER)
+            const agent = new Headers((init?.headers ?? {}) as HeadersInit).get(
+              AGENT_HEADER,
+            )
+            // What this request may spend; read again at every use.
+            const spending = () => replacementView(ocSessionId, agent)
             let sessionCreds: ClaudeCredentials | null = null
             if (ocSessionId && getConfig().bindBy === "session") {
               try {
-                sessionCreds = resolveSessionCredentials(ocSessionId)
+                sessionCreds = resolveSessionCredentials(ocSessionId, agent)
               } catch (err) {
                 log("session_bind_failed", {
                   sessionId: ocSessionId,
@@ -1003,8 +1012,7 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            let latest =
-              sessionCreds ?? getCachedCredentials(replacementView(ocSessionId))
+            let latest = sessionCreds ?? getCachedCredentials(spending())
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -1042,7 +1050,7 @@ const plugin: PluginWithOptions = async (
               const plan = spentRetryNow()
               const { response } = await withSpentRetry(upstream, {
                 ...plan,
-                message: `${NO_CREDIT} ${plan.message}`,
+                message: `${agent === QUICK_AGENT ? QUICK_REFUSED : NO_CREDIT} ${plan.message}`,
               })
               refusals.add(response)
               return response
@@ -1059,10 +1067,10 @@ const plugin: PluginWithOptions = async (
                     getActiveAccount()?.source ?? null,
                     skippedDefault,
                   ],
-                  replacementView(ocSessionId),
+                  spending(),
                 ))
             ) {
-              if (waitingForReset(replacementView(ocSessionId))) return refuse()
+              if (waitingForReset(spending())) return refuse()
               log("fetch_no_credentials", { modelId: "unknown" })
               throw new Error(
                 tokenFileConfigured()
@@ -1073,13 +1081,20 @@ const plugin: PluginWithOptions = async (
 
             // Paid credit off is a hard stop: move to an allowed account with
             // allowance left, or send nothing.
-            const view = replacementView(ocSessionId)
+            const view = spending()
             if (wouldCharge(servingSource, view)) {
+              // Only a quick_task gets here on a pin, and it does not move off one.
+              const pinned =
+                pinOf(loadPersistedAccountSource()) === servingSource
               // Each account is tried once, until one has a working login.
               const tried = spentSources()
-              let next: string | null
+              let next: string | null = null
               let creds: ClaudeCredentials | null = null
-              while (!creds && (next = replacementFor(tried, view))) {
+              while (
+                !pinned &&
+                !creds &&
+                (next = replacementFor(tried, view))
+              ) {
                 tried.add(next)
                 const account = listAccounts().find((a) => a.source === next)
                 const got = account && refreshIfNeeded(account, 60_000, null)
@@ -1103,9 +1118,6 @@ const plugin: PluginWithOptions = async (
                 parsedBody = JSON.parse(bodyStr)
               } catch {}
             }
-            const agent = new Headers((init?.headers ?? {}) as HeadersInit).get(
-              AGENT_HEADER,
-            )
             const pinnedFrom = pinAgentModel(
               parsedBody,
               agent,
@@ -1254,20 +1266,6 @@ const plugin: PluginWithOptions = async (
               body: BodyInit | null | undefined
               headers: Headers
             } = { body, headers }
-            // quick_task is a side job: it never goes out on paid credit, not even
-            // on the account a 429 rotated to.
-            const assertFree = (
-              seen?: ReturnType<typeof parseQuotaHeaders>,
-            ) => {
-              if (
-                agent === QUICK_AGENT &&
-                (includedSpent(seen) ||
-                  includedSpent(quotaEntry(readQuotaCache(), servingSource)))
-              )
-                throw new Error(
-                  "quick_task refused: the serving account has no included allowance left, and quick_task does not spend paid credit",
-                )
-            }
             // A mounted token is added on the way out, on copies of the headers,
             // so no hook can read or replace it.
             const mounted = tokenFileConfigured()
@@ -1283,7 +1281,6 @@ const plugin: PluginWithOptions = async (
               sendBody: BodyInit | null | undefined,
               sendHeaders: Headers,
             ): Promise<Response> => {
-              assertFree()
               let out = sendBody
               if (mounted) {
                 authorization = sendHeaders.get("authorization") ?? ""
@@ -1310,8 +1307,7 @@ const plugin: PluginWithOptions = async (
                 { ...requestInit, body: sendBody, headers: wire(sendHeaders) },
                 undefined,
                 async (url, attempt) => {
-                  const charges = () =>
-                    wouldCharge(servingSource, replacementView(ocSessionId))
+                  const charges = () => wouldCharge(servingSource, spending())
                   if (charges()) return refuse()
                   const res = await fetch(url, attempt)
                   const quota = parseQuotaHeaders(res.headers)
@@ -1535,7 +1531,7 @@ const plugin: PluginWithOptions = async (
               const refusedSource = servingSource
               const rotated = noteRejection(refusedSource, response.headers)
               const rotatedCreds = rotated
-                ? getCachedCredentials(replacementView(ocSessionId))
+                ? getCachedCredentials(spending())
                 : null
               const owner =
                 rotatedCreds &&
@@ -1547,7 +1543,7 @@ const plugin: PluginWithOptions = async (
                 rotatedCreds.accessToken !== token &&
                 rotatedCreds.expiresAt > Date.now() &&
                 owner &&
-                balancerAllows(owner, replacementView(ocSessionId))
+                balancerAllows(owner, spending())
               ) {
                 servingSource = owner
                 token = rotatedCreds.accessToken
@@ -1606,11 +1602,7 @@ const plugin: PluginWithOptions = async (
               const hooked = await runResponse(
                 response,
                 { ...hookCtx, ...lastSent },
-                (resendBody, resendHeaders) => {
-                  // This response's figures are not in the cache yet.
-                  assertFree(parseQuotaHeaders(response.headers))
-                  return sendAllowed(resendBody, resendHeaders)
-                },
+                sendAllowed,
                 hookStats,
               )
               if (hooked !== response) {
