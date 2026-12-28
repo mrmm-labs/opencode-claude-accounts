@@ -42,6 +42,12 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 
 ## [5.6.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.5.1...v5.6.0) (2026-12-28)
 
+### What changes for you
+
+* A stronger model always asks. When an agent wants a more expensive model for its subagents you get a prompt, with no automatic exception. The prompt needs OpenCode 2; elsewhere the step up is refused.
+* A login whose free renewal fails may need you to run `claude`. The billable Claude CLI renewal now runs only for a session that may spend paid credit. Start-up, sign-in, timers, probes, `quick_task` and sessions with paid credit off never start it; the account shows "login expired".
+* An account can stay blocked up to 15 minutes after it has reset, when its last reading said "full" without naming a reset time.
+
 
 ### Features
 
