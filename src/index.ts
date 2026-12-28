@@ -10,6 +10,7 @@ import {
 import {
   formatQuotaPrefix,
   maybeRotate,
+  standInAllowed,
   selectionRecovery,
   noteRejection,
   spentRetryNow,
@@ -25,6 +26,7 @@ import {
   describeSelection,
   pickStartupAccount,
   recordRequest,
+  replacementView,
   resolveSessionCredentials,
   boundSource,
   probeTargets,
@@ -281,14 +283,9 @@ export function topUpQuota(trigger: string): void {
   const cfg = getConfig()
   if (!cfg.quotaProbe) return
   const all = refreshAccountsList()
-  // A borrowed token is another account's: probing with it would file that
-  // account's usage under this one.
-  const targets = probeTargets(all, (a) => {
-    const renewed = refreshIfNeeded(a)
-    return renewed && credentialOwner(renewed, a.source) === a.source
-      ? renewed
-      : null
-  })
+  // Never a borrowed token: probing with it would file that account's usage
+  // under this one.
+  const targets = probeTargets(all, (a) => refreshIfNeeded(a, 60_000, null))
   const live = new Set(targets.map((t) => t.source))
   const accounts = all.filter((a) => live.has(a.source))
   if (targets.length === 0) return
@@ -990,10 +987,19 @@ const plugin: PluginWithOptions = async (
               ? credentialOwner(latest, requestedSource)
               : requestedSource
 
-            if (!latest) {
+            if (
+              !latest ||
+              latest.expiresAt <= Date.now() ||
+              (servingSource &&
+                !standInAllowed(
+                  servingSource,
+                  [requestedSource, defaultAccountSource],
+                  replacementView(ocSessionId),
+                ))
+            ) {
               log("fetch_no_credentials", { modelId: "unknown" })
               throw new Error(
-                "Claude Code credentials are unavailable or expired. Run `claude` to refresh them.",
+                "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
               )
             }
 

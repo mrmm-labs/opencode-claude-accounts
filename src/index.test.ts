@@ -2553,6 +2553,126 @@ describe("quota attribution — the account that served, not the one now active"
       }
     })
 
+  const spent = (now: number) => ({
+    observedAt: now,
+    fiveHour: { utilization: 1, resetsAt: now + 3 * 3600 },
+  })
+  for (const [name, config, selection, otherSpent, sent] of [
+    ["the only other one is spent", {}, null, true, []],
+    ["another one is healthy", {}, null, false, ["Bearer token-b"]],
+    ["a dead pin meets a spent other one", {}, "acct-a", true, []],
+    ["a dead pin meets a healthy one", {}, "acct-a", false, ["Bearer token-b"]],
+    ...[null, "acct-a"].map(
+      (pin) =>
+        [
+          `${pin ? "a dead pin; " : ""}the other one is only lent through the door`,
+          {
+            preset: "p",
+            presets: { p: { accounts: ["acct-a"] } },
+            door: { accounts: { "acct-b": { enabled: true } } },
+          },
+          pin,
+          false,
+          [],
+        ] as const,
+    ),
+  ] as const)
+    for (const session of [undefined, "s"])
+      it(`an expired account is replaced only by an allowed one: ${name}${session ? " (bound session)" : ""}`, async () => {
+        const originalHome = process.env.HOME
+        const originalNow = Date.now
+        const originalPath = process.env.PATH
+        const originalFetch = globalThis.fetch
+        const originalSetTimeout = globalThis.setTimeout
+        const tempHome = await mkdtemp(join(tmpdir(), "claude-replace-"))
+        process.env.HOME = tempHome
+        process.env.PATH = tempHome // no `claude` CLI to refresh through
+        globalThis.setTimeout = (() => ({
+          unref() {},
+        })) as unknown as typeof setTimeout
+
+        try {
+          const now = Math.floor(Date.now() / 1000)
+          const file = join(tempHome, ".config/opencode/claude-auth.jsonc")
+          const data = join(tempHome, ".local/share/opencode/claude-auth")
+          await mkdir(dirname(file), { recursive: true })
+          await mkdir(data, { recursive: true })
+          await writeFile(
+            file,
+            JSON.stringify({
+              useCredits: false,
+              quotaProbe: false,
+              ...config,
+            }),
+          )
+          await writeFile(
+            join(data, "quota.json"),
+            JSON.stringify(otherSpent ? { "acct-b": spent(now) } : {}),
+          )
+          if (selection) await writeFile(join(data, "selection.txt"), selection)
+          const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+            // A pin dead from the start, or an account that runs out later.
+            aExpiresAt: Date.now() + (selection ? -1000 : 30 * 60_000),
+            bExpiresAt: Date.now() + 8 * 60 * 60_000,
+            bRefreshResult: "success",
+          })
+          const mod = helpersModule as unknown as {
+            default: (i: never) => Promise<unknown>
+          }
+          const tokens: string[] = []
+          globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+            tokens.push(new Headers(init?.headers).get("authorization")!)
+            return new Response("{}", {
+              headers: {
+                "anthropic-ratelimit-unified-5h-utilization": "0.25",
+                "anthropic-ratelimit-unified-5h-reset": String(now + 3600),
+              },
+            })
+          }) as typeof fetch
+
+          const plugin = await mod.default({} as never)
+          const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+          const authConfig = await typed.auth!.loader!(
+            async () => ({
+              type: "oauth",
+              refresh: "refresh",
+              access: "access",
+              expires: Date.now() + 60_000,
+            }),
+            { models: {} },
+          )
+          tokens.length = 0
+          if (!selection) Date.now = () => originalNow() + 60 * 60_000
+          const request = authConfig.fetch(
+            "https://api.anthropic.com/v1/messages",
+            {
+              method: "POST",
+              headers: session ? { "x-claude-auth-session": session } : {},
+              body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
+            },
+          )
+          if (sent.length === 0) {
+            await assert.rejects(request, /No allowed Claude account/)
+          } else {
+            await request
+            const quota = JSON.parse(
+              await readFile(join(data, "quota.json"), "utf8"),
+            )
+            assert.equal(quota["acct-b"].fiveHour.utilization, 0.25)
+            // acct-a is only marked as expired; the headers are not its own.
+            assert.equal(quota["acct-a"]?.fiveHour, undefined)
+          }
+          assert.deepEqual(tokens, sent)
+        } finally {
+          Date.now = originalNow
+          globalThis.setTimeout = originalSetTimeout
+          globalThis.fetch = originalFetch
+          process.env.PATH = originalPath
+          if (typeof originalHome === "string") process.env.HOME = originalHome
+          else delete process.env.HOME
+        }
+      })
+
   it("does not run the CLI again right after it failed", async () => {
     const originalPath = process.env.PATH
     const bin = await mkdtemp(join(tmpdir(), "opencode-claude-auth-cli-"))
