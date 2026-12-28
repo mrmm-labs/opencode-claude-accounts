@@ -3848,4 +3848,18 @@ describe("hooks for other plugins", () => {
     assert.equal(got.cliRuns, 0)
     assert.deepEqual(got.sent, [])
   })
+
+  it("does not renew a session's spent account through the CLI for a quick_task", async () => {
+    const state: State = {
+      ...quick,
+      a: "spent5",
+      b: "spent7",
+      expired: "both",
+    }
+    const paid = await sendIn({ ...state, agent: undefined })
+    assert.equal(paid.cliRuns > 0, true, JSON.stringify(paid))
+    const got = await sendIn(state)
+    assert.equal(got.cliRuns, 0, JSON.stringify(got))
+    assert.deepEqual(got.sent, [])
+  })
 })
