@@ -14,7 +14,7 @@ flowchart LR
 
 | #   | Step                                                                                                                      | Gate          | Cite                                                   |
 | --- | ------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------ |
-| 1   | Each response is bucketed into 5-minute samples and appended to the samples file; kept 8 days                             | none          | `src/balance/samples.ts:29-30,190`, `src/index.ts:212` |
+| 1   | Each response is bucketed into 5-minute samples and appended to the samples file; kept 8 days                             | none          | `src/balance/samples.ts:29-30,190`, `src/index.ts:214` |
 | 2   | Consumption is the sum of rises in utilisation; a fall is a window turning over                                           | per account   | `src/tui/forecast.ts:159`, `src/tui/forecast.ts:218`   |
 | 3   | The "now" pace is an exponentially weighted rate; the "typical" pace is history over time actually worked                 | enough points | `src/tui/forecast.ts:159-195`                          |
 | 4   | Outside burn: learn utilisation per token from buckets where this plugin sent tokens, book the unexplained rise to others | per account   | `src/tui/forecast.ts:296,328`                          |

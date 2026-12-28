@@ -8,6 +8,8 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 
 * account groups: a generic `groups` setting with stable ids and editable labels, usable in presets, shown as collapsible sidebar sections with combined usage, and editable from Manage accounts ([ADR 0002](docs/adr/0002-account-groups.md))
 * when every account is spent, the 429 names the next account back and when, and retries are paced to reach that reset; the sidebar shows the same line ([ADR 0003](docs/adr/0003-spent-pool-retry-pacing.md))
+* an account no preset names serves once the chosen preset is spent, before paid credit, with no restart; a refusal rescans the logins at once
+* change an account's id from Manage accounts; presets, groups, limits and past usage follow
 * `/cc-requests`: recent requests with the path each took through the request flow (account choice, rewrites, retries and recoveries), drill down per request
 * cache-miss statistics overall, per account and per session in `claude_auth_status`, `/cc-cache` and the sidebar
 * "Agent may use reserved quota" (`agentReserve`) in Settings
@@ -19,6 +21,8 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 
 ### Bug Fixes
 
+* a pinned account outside the default preset serves from the next request; before, the preset won and the spent notice named the preset's accounts
+* choosing another preset also moves running sessions bound to an account it does not name
 * the OpenCode 2 loopback proxy now requires a secret made for each start, and refuses requests with an `Origin` header or a foreign `Host`; before, any local caller could use the Claude login through it
 * when every account is spent, OpenCode retries the request again instead of failing it: the 429 carries `x-should-retry: true` and no longer includes the server's quota wording, which OpenCode treats as final ([ADR 0003](docs/adr/0003-spent-pool-retry-pacing.md))
 * the sidebar, forecast and status read stale quota left under the old account key and showed a refused account as healthy ([ADR 0001](docs/adr/0001-stable-account-ids.md))

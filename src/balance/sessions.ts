@@ -21,18 +21,29 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { type ClaudeAuthConfig, getConfig } from "../config.ts"
 import {
-  AUTO_SOURCE,
-  PRESET_PREFIX,
   type ClaudeCredentials,
+  getActiveAccount,
   listAccounts,
   loadPersistedAccountSource,
   refreshIfNeeded,
 } from "../credentials.ts"
 import { log } from "../logger.ts"
-import { credentialState, resolveActiveConfig } from "./rotate.ts"
+import {
+  credentialState,
+  liveSelection,
+  maybeRotate,
+  pinOf,
+  resolveActiveConfig,
+} from "./rotate.ts"
 import { currentUsageIndex, readUsage } from "./usage.ts"
-import { accountKey } from "./account-key.ts"
-import { type Health, type Member, assess, selectAccount } from "./balancer.ts"
+import { accountReadKeys } from "./account-key.ts"
+import {
+  type Health,
+  type Member,
+  assess,
+  resolvePools,
+  selectAccount,
+} from "./balancer.ts"
 import { type QuotaCache, readQuotaCache } from "./quota.ts"
 import { readJsonFresh } from "./file-memo.ts"
 import { dataFile } from "../paths.ts"
@@ -237,7 +248,8 @@ function servedBefore(
   const p = lastServed.get(sessionId)
   if (!p || nowMs - p.at > IDLE_MS) return undefined
   return members.find(
-    (m) => m.source === p.account || accountKey(m.source) === p.account,
+    (m) =>
+      m.source === p.account || accountReadKeys(m.source).includes(p.account),
   )?.source
 }
 
@@ -285,7 +297,12 @@ export function resolveForSession(
     : servedBefore(sessionId, members, nowMs)
   const current = boundSource(sessionId) ?? restored
 
-  if (current) {
+  // Bound to an account the selection no longer names: a changed preset applies
+  // to running sessions too, not only to new ones.
+  const selected = resolvePools(members, cfg).some(
+    (p) => current !== undefined && p.accounts.includes(current),
+  )
+  if (current && selected) {
     const health: Health | undefined = assess(
       members.filter((m) => m.source === current),
       cache,
@@ -349,14 +366,14 @@ export function resolveSessionCredentials(
 
   // A pin is an instruction that every request use one account; per-session
   // choice would quietly contradict it.
-  const persisted = loadPersistedAccountSource()
-  const pinned =
-    persisted &&
-    persisted !== AUTO_SOURCE &&
-    !persisted.startsWith(PRESET_PREFIX)
-  if (pinned && cfg.pinBlocksRotation) return null
-
+  const stored = loadPersistedAccountSource()
+  const pin = pinOf(stored)
+  // Applied here, so the first request after a pin already goes out on it.
+  if (pin && getActiveAccount()?.source !== pin) maybeRotate("request")
   const accounts = listAccounts()
+  const persisted = liveSelection(stored, accounts)
+  if (pinOf(persisted) && cfg.pinBlocksRotation) return null
+
   if (accounts.length <= 1) return null
 
   const { cfg: effective } = resolveActiveConfig(cfg, persisted)

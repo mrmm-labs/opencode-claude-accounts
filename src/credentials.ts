@@ -166,6 +166,20 @@ export function refreshAccountsList(force = false): ClaudeAccount[] {
 }
 
 /**
+ * Rescan now because nothing known can serve: a new login is the way out, and
+ * waiting for the list to expire is minutes of refused requests. Many sessions
+ * ask at once, so a scan from the last seconds is reused. Never throws.
+ */
+export function lookForNewLogin(): void {
+  if (Date.now() - sharedScan().at < 20_000) return
+  try {
+    refreshAccountsList(true)
+  } catch {
+    // Asked again on the next refusal.
+  }
+}
+
+/**
  * Persisted in place of a source to mean "no pin — let the balancer choose".
  *
  * It lives in the same file as a pinned source rather than in a new one: that

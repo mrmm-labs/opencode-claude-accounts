@@ -160,6 +160,8 @@ export type AccountId = {
    * account; the effective limit is the lower of the two.
    */
   maxUsage?: MaxUsage
+  /** Ids this account had before; rows stored under them still count. */
+  aliases?: string[]
 }
 
 /** Whether a reserved account may be reached at all. */
@@ -207,7 +209,12 @@ export function parseAccountIds(
   for (const [id, raw] of Object.entries(v as Record<string, unknown>)) {
     if (!ACCOUNT_ID_RE.test(id)) continue
     if (!raw || typeof raw !== "object") continue
-    const r = raw as { match?: unknown; name?: unknown; maxUsage?: unknown }
+    const r = raw as {
+      match?: unknown
+      name?: unknown
+      maxUsage?: unknown
+      aliases?: unknown
+    }
     const m = r.match as { account?: unknown; org?: unknown } | undefined
     if (!m || typeof m.account !== "string" || typeof m.org !== "string")
       continue
@@ -218,6 +225,10 @@ export function parseAccountIds(
     if (typeof r.name === "string" && r.name.trim()) entry.name = r.name.trim()
     const maxUsage = parseMaxUsage(r.maxUsage)
     if (maxUsage) entry.maxUsage = maxUsage
+    if (Array.isArray(r.aliases)) {
+      const aliases = r.aliases.filter((a) => typeof a === "string")
+      if (aliases.length) entry.aliases = aliases
+    }
     out[id] = entry
   }
   return out
@@ -708,6 +719,13 @@ export type ClaudeAuthConfig = {
    * refuses what it does not understand, where this file would skip it.
    */
   door?: unknown
+  /**
+   * Set by `resolveActiveConfig`, never read from the file. `pinFirst` is a pin
+   * that may be rotated away from; `overflow` says which accounts no preset
+   * places, so a new login can serve once the chosen preset is spent.
+   */
+  pinFirst?: string
+  overflow?: { enabled: string[]; placed: string[]; lent: string[] }
   /**
    * Record the SHAPE of outgoing requests for later analysis: which system
    * blocks, how large, which tools, how much is cacheable. "off" by default

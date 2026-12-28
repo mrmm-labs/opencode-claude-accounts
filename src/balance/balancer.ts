@@ -27,7 +27,7 @@ import { getConfig } from "../config.ts"
 import { sourceForId } from "./accounts-id.ts"
 import { ceilingFor } from "./caps.ts"
 import { readIdentityCacheFresh } from "./identity.ts"
-import { accountKey } from "./account-key.ts"
+import { accountReadKeys } from "./account-key.ts"
 import {
   type AccountQuota,
   type QuotaCache,
@@ -383,9 +383,7 @@ function reservedWindowPercent(
 export function liveIdToSource(id: string): string | undefined {
   try {
     const registry = getConfig().accountIds
-    return registry[id]
-      ? sourceForId(id, readIdentityCacheFresh(), registry)
-      : undefined
+    return sourceForId(id, readIdentityCacheFresh(), registry)
   } catch {
     return undefined
   }
@@ -458,9 +456,51 @@ export function orderByConfig<M extends Member>(
 
 export function resolvePools(
   members: readonly Member[],
-  cfg: Pick<ClaudeAuthConfig, "pools" | "accounts" | "strategy" | "weights"> &
-    Partial<Pick<ClaudeAuthConfig, "groups">>,
+  cfg: PoolConfig,
 ): Pool[] {
+  const pools = configuredPools(members, cfg)
+  const pinned = members.filter((m) => m.source === cfg.pinFirst)
+  const unplaced = unplacedAccounts(members, cfg)
+  return [
+    ...(pinned.length ? [{ name: "pinned", accounts: [cfg.pinFirst!] }] : []),
+    ...pools,
+    ...(unplaced.length ? [{ name: "unplaced", accounts: unplaced }] : []),
+  ]
+}
+
+type PoolConfig = Pick<
+  ClaudeAuthConfig,
+  "pools" | "accounts" | "strategy" | "weights"
+> &
+  Partial<Pick<ClaudeAuthConfig, "groups" | "pinFirst" | "overflow">>
+
+/**
+ * Accounts no preset names: a login added since the presets were written. They
+ * serve after every configured tier. The enabled list (`accounts`), when set,
+ * is the off switch. An account lent to jobs never joins, and while a lent one
+ * cannot be recognised nothing does, since any stranger might be it.
+ */
+function unplacedAccounts(
+  members: readonly Member[],
+  cfg: PoolConfig,
+): string[] {
+  const o = cfg.overflow
+  if (!o) return []
+  const lent = resolveAccountRefs(o.lent, members)
+  if (lent.unresolved.length > 0) return []
+  const placed = new Set([
+    ...lent.sources,
+    ...resolveAccountRefs(o.placed, members, cfg.groups).sources,
+  ])
+  const enabled = resolveAccountRefs(o.enabled, members, cfg.groups).sources
+  return members
+    .map((m) => m.source)
+    .filter(
+      (s) => !placed.has(s) && (o.enabled.length === 0 || enabled.includes(s)),
+    )
+}
+
+function configuredPools(members: readonly Member[], cfg: PoolConfig): Pool[] {
   const keep = (refs: string[]) =>
     resolveAccountRefs(refs, members, cfg.groups).sources
 
@@ -616,14 +656,12 @@ const weighted: StrategyFn = ({ candidates, pool }) => {
 export function usageOf(
   usage: Readonly<Record<string, { requests: number; lastUsedAt: number }>>,
   source: string,
-  keyOf: (source: string) => string = accountKey,
+  keysOf: (source: string) => string[] = accountReadKeys,
 ): { requests: number; lastUsedAt: number } {
-  const id = keyOf(source)
-  const a = usage[id]
-  const b = id === source ? undefined : usage[source]
+  const rows = keysOf(source).map((k) => usage[k])
   return {
-    requests: (a?.requests ?? 0) + (b?.requests ?? 0),
-    lastUsedAt: Math.max(a?.lastUsedAt ?? 0, b?.lastUsedAt ?? 0),
+    requests: rows.reduce((n, r) => n + (r?.requests ?? 0), 0),
+    lastUsedAt: Math.max(0, ...rows.map((r) => r?.lastUsedAt ?? 0)),
   }
 }
 
