@@ -41,7 +41,6 @@ import type { ClaudeAccount } from "../keychain.ts"
 import {
   type HeaderLike,
   bindingWindow,
-  includedLeft,
   includedSpent,
   parseQuotaHeaders,
   quotaEntry,
@@ -166,22 +165,6 @@ export function wouldCharge(
     if (source === pinOf(liveSelection(stored, listAccounts()))) return false
   }
   return includedSpent(quotaEntry(readQuotaCache(), source))
-}
-
-/**
- * A CLI renewal sends a model request. Unless included quota is known to be
- * left, only a session that may spend paid credit starts one.
- */
-export function renewalMayCharge(
-  source: string,
-  view: ReplacementView | null,
-): boolean {
-  if (includedLeft(quotaEntry(readQuotaCache(), source))) return false
-  if (!view?.session || view.neverPaid) return true
-  if (view.useCredits !== false && getConfig().useCredits !== false)
-    return false
-  const stored = loadPersistedAccountSource()
-  return source !== pinOf(liveSelection(stored, listAccounts()))
 }
 
 /** The accounts whose reading says they have nothing included left. */

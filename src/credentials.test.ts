@@ -1393,9 +1393,11 @@ describe("OAuth transport selection", () => {
 
 describe("renewal that ends without a token", () => {
   async function renew(opts: {
-    spent?: boolean
-    used?: number
     view?: object
+    creditsOff?: boolean
+    /** A 40% reading from three weeks ago, its windows long reset. */
+    staleReading?: boolean
+    pin?: boolean
     otherExpired?: boolean
     times?: number
   }) {
@@ -1405,35 +1407,23 @@ describe("renewal that ends without a token", () => {
     try {
       const { credentialsModule } = await loadCredentialsWithCountingKeychain(1)
       const home = process.env.HOME!
-      if (opts.used !== undefined) {
-        const data = join(home, ".local/share/opencode/claude-auth")
-        const now = Math.floor(Date.now() / 1000)
-        const window = { utilization: opts.used, resetsAt: now + 3600 }
-        mkdirSync(data, { recursive: true })
-        writeFileSync(
-          join(data, "quota.json"),
-          JSON.stringify({
-            a: { observedAt: now, fiveHour: window, sevenDay: window },
-          }),
-        )
-      }
-      if (opts.spent) {
-        const config = join(home, ".config/opencode")
-        const data = join(home, ".local/share/opencode/claude-auth")
-        mkdirSync(config, { recursive: true })
-        mkdirSync(data, { recursive: true })
+      const config = join(home, ".config/opencode")
+      const data = join(home, ".local/share/opencode/claude-auth")
+      mkdirSync(config, { recursive: true })
+      mkdirSync(data, { recursive: true })
+      if (opts.creditsOff)
         writeFileSync(
           join(config, "claude-auth.jsonc"),
           JSON.stringify({ useCredits: false }),
         )
-        const now = Math.floor(Date.now() / 1000)
+      if (opts.pin) writeFileSync(join(data, "selection.txt"), "a")
+      if (opts.staleReading) {
+        const then = Math.floor(Date.now() / 1000) - 21 * 86_400
+        const window = { utilization: 0.4, resetsAt: then + 3600 }
         writeFileSync(
           join(data, "quota.json"),
           JSON.stringify({
-            a: {
-              observedAt: now,
-              fiveHour: { utilization: 1, resetsAt: now + 3600 },
-            },
+            a: { observedAt: then, fiveHour: window, sevenDay: window },
           }),
         )
       }
@@ -1442,7 +1432,8 @@ describe("renewal that ends without a token", () => {
         source,
         credentials: {
           accessToken: `token-${source}`,
-          refreshToken: "",
+          // A pin only holds on an account that can still be renewed.
+          refreshToken: opts.pin && source === "a" ? "rt" : "",
           expiresAt,
         },
       })
@@ -1473,34 +1464,33 @@ describe("renewal that ends without a token", () => {
   const ran = { got: "token-b", cliRuns: 1 }
   const held = { got: "token-b", cliRuns: 0 }
 
-  it("lends a healthy account when the CLI leaves no new token", async () => {
+  it("runs the CLI for a session that allows paid credit, then lends", async () => {
     assert.deepEqual(await renew({ view: session }), ran)
   })
 
-  it("does not run the CLI without a session when the quota is unknown or spent", async () => {
-    assert.deepEqual(await renew({}), held)
-    assert.deepEqual(await renew({ used: 1 }), held)
-    assert.deepEqual(await renew({ view: {} }), held)
+  it("does not run the CLI for any other caller", async () => {
+    for (const view of [
+      {},
+      { ...session, useCredits: false },
+      { ...session, neverPaid: true },
+    ])
+      assert.deepEqual(await renew({ view }), held, JSON.stringify(view))
+    assert.deepEqual(await renew({ view: session, creditsOff: true }), held)
   })
 
-  it("runs the CLI for a session that allows paid credit, and no other", async () => {
-    assert.deepEqual(await renew({ view: session, used: 1 }), ran)
-    for (const limit of [{ useCredits: false }, { neverPaid: true }])
-      assert.deepEqual(
-        await renew({ view: { ...session, ...limit } }),
-        held,
-        JSON.stringify(limit),
-      )
+  it("does not take an old reading for quota left", async () => {
+    assert.deepEqual(await renew({ staleReading: true }), held)
   })
 
-  it("runs the CLI in the background for an account with quota left", async () => {
-    assert.deepEqual(await renew({ used: 0.5 }), ran)
+  it("does not run the CLI for a pinned account with credit declined", async () => {
+    const view = { ...session, useCredits: false }
+    assert.deepEqual(await renew({ view, pin: true }), held)
   })
 
   it("says why once, and does not retry at once", async () => {
     const got = await renew({ otherExpired: true, times: 3 })
     assert.equal(got.notices?.length, 1)
-    assert.match(got.notices![0]!, /could be billed/)
+    assert.match(got.notices![0]!, /billable Claude CLI/)
   })
 
   it("does not run the CLI for a spent account with paid credit off", async () => {

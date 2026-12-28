@@ -1,3 +1,4 @@
+import { getConfig } from "./config.ts"
 import { execFileSync, execSync } from "node:child_process"
 import {
   chmodSync,
@@ -19,11 +20,7 @@ import {
   type ClaudeCredentials,
 } from "./keychain.ts"
 import { resetExcludedBetas } from "./betas.ts"
-import {
-  type ReplacementView,
-  replacementFor,
-  renewalMayCharge,
-} from "./balance/rotate.ts"
+import { type ReplacementView, replacementFor } from "./balance/rotate.ts"
 import { emitNotice } from "./notify.ts"
 import { acquireRefreshLock } from "./refresh-lock.ts"
 import { KeychainTimeoutError, timedOutSources } from "./keychain-timeouts.ts"
@@ -758,10 +755,15 @@ export function refreshIfNeeded(
     if (standIn) return standIn
   }
 
-  // A background caller that could only be billed does not ask again at once.
-  const mayCharge = renewalMayCharge(target.source, view)
+  // A CLI renewal sends a model request, so only a session that may spend paid
+  // credit starts one. Anyone else does not ask again at once.
+  const mayRunCli =
+    !!view?.session &&
+    !view.neverPaid &&
+    view.useCredits !== false &&
+    getConfig().useCredits !== false
   if (
-    mayCharge &&
+    !mayRunCli &&
     Date.now() - (heldBackAt.get(target.source) ?? 0) < RENEW_RETRY_MS
   )
     return replace()
@@ -804,12 +806,12 @@ export function refreshIfNeeded(
   // A failed CLI run blocks for up to 2x60 s, so it is not repeated at once.
   const failedRecently =
     Date.now() - (cliFailedAt.get(target.source) ?? 0) < RENEW_RETRY_MS
-  if (mayCharge)
+  if (!mayRunCli)
     log("refresh_cli_skipped", {
       source: target.source,
-      reason: "quota spent or unknown, and the renewal could be billed",
+      reason: "the renewal is billable and the caller may not spend",
     })
-  const runCli = !failedRecently && !mayCharge
+  const runCli = !failedRecently && mayRunCli
   const cliSucceeded =
     runCli &&
     refreshViaCli(
@@ -825,7 +827,7 @@ export function refreshIfNeeded(
     return refreshed
   }
   if (runCli) cliFailedAt.set(target.source, Date.now())
-  if (mayCharge) heldBackAt.set(target.source, Date.now())
+  if (!mayRunCli) heldBackAt.set(target.source, Date.now())
 
   const fallback = replace()
   if (fallback) {
@@ -839,9 +841,9 @@ export function refreshIfNeeded(
   emitNotice({
     kind: "refresh-failed",
     source: target.source,
-    reason: mayCharge
-      ? "its quota is spent or unknown, so the Claude CLI was not run to renew it (that could be billed). Run `claude` to sign in again"
-      : "every refresh path failed",
+    reason: mayRunCli
+      ? "every refresh path failed"
+      : "renewal failed, and the billable Claude CLI is only run for a session that may spend paid credit",
   })
   log("refresh_exhausted", {
     source: target.source,
