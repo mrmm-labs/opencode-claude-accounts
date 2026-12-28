@@ -959,8 +959,9 @@ export function getCachedCredentials(): ClaudeCredentials | null {
   return fresh
 }
 
-export function reloadCredentialsFromSource(): ClaudeCredentials | null {
-  const account = getActiveAccount()
+export function reloadCredentialsFromSource(
+  account: ClaudeAccount | null = getActiveAccount(),
+): ClaudeCredentials | null {
   if (!account) return null
 
   let reloaded: ClaudeCredentials | null
