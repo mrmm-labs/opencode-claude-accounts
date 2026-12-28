@@ -81,6 +81,53 @@ for (const f of prod) {
   }
 }
 
+// --- rule 6: the mounted token is read in one place, which only reads -------
+// An allowlist: a new way to write a file cannot slip past it.
+const TOKEN_MODULE = "token-file.ts"
+const FS_READS = new Set([
+  "accessSync",
+  "constants",
+  "existsSync",
+  "readFile",
+  "readFileSync",
+  "stat",
+  "statSync",
+])
+for (const f of prod) {
+  const text = readFileSync(f, "utf-8")
+  if (rel(f) !== TOKEN_MODULE) {
+    if (text.includes("CLAUDE_CODE_OAUTH_TOKEN_FILE")) {
+      problems.push(
+        `${rel(f)}: names CLAUDE_CODE_OAUTH_TOKEN_FILE — only ${TOKEN_MODULE} reads the mounted token.`,
+      )
+    }
+    continue
+  }
+  for (const m of text.matchAll(
+    /\b(?:import|export)\s+([^"';]*?)\s*from\s*["'](?:node:)?(fs|fs\/promises|child_process|cluster|worker_threads)["']/g,
+  )) {
+    const [, clause = "", source = ""] = m
+    const names = /^(?:type\s+)?\{([^}]*)\}$/.exec(clause)?.[1]
+    const readsOnly =
+      source.startsWith("fs") &&
+      names !== undefined &&
+      names
+        .split(",")
+        .map((n) => n.trim().split(/\s+as\s+/)[0]!)
+        .every((n) => n === "" || FS_READS.has(n))
+    if (!readsOnly) {
+      problems.push(
+        `${TOKEN_MODULE}: imports "${clause}" from ${source} — it may not write files or start programs.`,
+      )
+    }
+  }
+  if (/\b(?:require|import)\s*\(/.test(text)) {
+    problems.push(
+      `${TOKEN_MODULE}: loads a module at run time — use static imports, which are checked.`,
+    )
+  }
+}
+
 for (const n of notes) console.log(`note: ${n}`)
 if (problems.length === 0) {
   console.log(

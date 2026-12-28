@@ -33,6 +33,7 @@ import { withFileLock } from "./file-lock.ts"
 import { primeJsonFresh, readJsonFresh } from "./file-memo.ts"
 import { dataFile } from "../paths.ts"
 import type { Notice } from "../notify.ts"
+import { TOKEN_SOURCE } from "../token-file.ts"
 
 /** One rate-limit window. */
 export type QuotaWindow = {
@@ -854,6 +855,11 @@ export async function refreshQuotas(
   for (const account of accounts ?? []) {
     if (!account?.source || !account?.accessToken) {
       result.failed++
+      continue
+    }
+    // A mounted token's quota comes from response headers only.
+    if (account.source === TOKEN_SOURCE) {
+      result.skipped++
       continue
     }
     // Fresh is not the same as complete. The serving account gets a new

@@ -79,6 +79,9 @@ The engines, the shared state files and the request flow are drawn in
   `x-api-key` **by key name, at the top level only** — so a nested object or a
   differently-named field would leak silently, and Claude OAuth tokens do not
   match the JWT fallback pattern. Keep log payloads flat scalars.
+- Only `src/token-file.ts` names `CLAUDE_CODE_OAUTH_TOKEN_FILE`, and it may import
+  nothing that writes a file or starts a program. `check:structure` fails
+  otherwise.
 - Errors on the credential path are swallowed deliberately, but each `catch {}`
   says why. A silent one is a bug.
 

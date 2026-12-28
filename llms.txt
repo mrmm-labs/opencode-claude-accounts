@@ -45,6 +45,8 @@ Runtime facts worth knowing before reading code:
 
 - [src/credentials.ts](src/credentials.ts): account list, active-account selection,
   refresh, `auth.json` sync.
+- [src/token-file.ts](src/token-file.ts): the mounted token file, the only account
+  while `CLAUDE_CODE_OAUTH_TOKEN_FILE` is set.
 - [src/keychain.ts](src/keychain.ts): reads Claude Code credentials from the macOS
   Keychain, including per-directory suffixed entries.
 - [src/refresh-lock.ts](src/refresh-lock.ts): per-account lock so concurrent

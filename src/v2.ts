@@ -33,6 +33,7 @@ import { z } from "zod"
 import { getConfig } from "./config.ts"
 import { log } from "./logger.ts"
 import { SEARCH_AGENT, searchWeb } from "./websearch.ts"
+import { tokenFileConfigured } from "./token-file.ts"
 
 type Context = Parameters<V2Plugin.Plugin["setup"]>[0]
 type V1Hooks = Awaited<ReturnType<V1Plugin>>
@@ -238,6 +239,10 @@ export async function setup(ctx: Context, v1: V1Plugin) {
       editor.update(PROVIDER_ID, (provider) => {
         provider.settings = { ...provider.settings, baseURL }
         provider.headers = { ...provider.headers, ...headers }
+        // Offers the models with no stored login, so none has to be stored.
+        if (tokenFileConfigured()) {
+          Object.assign(provider, { activation: "enabled" })
+        }
       })
     })
   } else {
