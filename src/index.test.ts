@@ -204,7 +204,7 @@ async function loadHelpersWithCountingKeychain(
   if (options.throwOnReload) {
     const tempCredentials = join(tempDir, "credentials.ts")
     const reloadSignature =
-      "export function reloadCredentialsFromSource(): ClaudeCredentials | null {"
+      "export function reloadCredentialsFromSource(\n  account: ClaudeAccount | null = getActiveAccount(),\n): ClaudeCredentials | null {"
     const credentialsSource = await readFile(tempCredentials, "utf8")
     assert.ok(credentialsSource.includes(reloadSignature))
     await writeFile(
@@ -283,6 +283,7 @@ async function loadHelpersWithMultiAccountKeychain(opts: {
   aExpiresAt: number
   bExpiresAt: number
   bRefreshResult: "success" | "fail"
+  aRefreshes?: boolean
 }): Promise<{
   helpersModule: typeof import("./index.ts")
 }> {
@@ -305,6 +306,10 @@ export function readAllClaudeAccounts() {
 }
 
 export function refreshAccount(source) {
+  if (source === "acct-a" && ${opts.aRefreshes === true}) {
+    credsA = { ...credsA, accessToken: "token-a-refreshed" }
+    return credsA
+  }
   if (source !== "acct-b") return null
   ${
     opts.bRefreshResult === "success"
@@ -2372,6 +2377,92 @@ describe("quota attribution — the account that served, not the one now active"
     }
   })
 
+  for (const [name, first] of [
+    ["a 401", () => new Response("{}", { status: 401 })],
+    [
+      "a long-context refusal",
+      () =>
+        new Response("long context beta is not yet available", { status: 400 }),
+    ],
+  ] as const)
+    it(`retries after ${name} on the request's own account, not a spent active one`, async () => {
+      const originalHome = process.env.HOME
+      const originalPath = process.env.PATH
+      const originalFetch = globalThis.fetch
+      const originalSetTimeout = globalThis.setTimeout
+      const tempHome = await mkdtemp(
+        join(tmpdir(), "opencode-claude-auth-retry-"),
+      )
+      process.env.HOME = tempHome
+      process.env.PATH = tempHome // no `claude` CLI to refresh through
+      globalThis.setTimeout = (() => ({
+        unref() {},
+      })) as unknown as typeof setTimeout
+
+      try {
+        const now = Math.floor(Date.now() / 1000)
+        const config = join(tempHome, ".config/opencode/claude-auth.jsonc")
+        const quota = join(
+          tempHome,
+          ".local/share/opencode/claude-auth/quota.json",
+        )
+        await mkdir(dirname(config), { recursive: true })
+        await mkdir(dirname(quota), { recursive: true })
+        await writeFile(config, `{ "useCredits": false }`)
+        await writeFile(
+          quota,
+          JSON.stringify({
+            "acct-b": {
+              observedAt: now,
+              fiveHour: { utilization: 1, resetsAt: now + 3600 },
+            },
+          }),
+        )
+        const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+          aExpiresAt: Date.now() + 8 * 60 * 60_000,
+          bExpiresAt: Date.now() + 8 * 60 * 60_000,
+          bRefreshResult: "success",
+          aRefreshes: true,
+        })
+        const mod = helpersModule as unknown as {
+          default: (i: never) => Promise<unknown>
+          setActiveAccountSource: (s: string) => void
+        }
+        const tokens: string[] = []
+        globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+          tokens.push(new Headers(init?.headers).get("authorization")!)
+          return tokens.length === 1 ? first() : new Response("{}")
+        }) as typeof fetch
+
+        const plugin = await mod.default({} as never)
+        const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+        const authConfig = await typed.auth!.loader!(
+          async () => ({
+            type: "oauth",
+            refresh: "refresh",
+            access: "access",
+            expires: Date.now() + 60_000,
+          }),
+          { models: {} },
+        )
+        mod.setActiveAccountSource("acct-b")
+        await authConfig.fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "x-claude-auth-session": "s" },
+          body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
+        })
+
+        assert.equal(tokens[0], "Bearer token-a", "bound to the free account")
+        assert.equal(tokens.length, 2)
+        assert.match(tokens[1]!, /^Bearer token-a/)
+      } finally {
+        globalThis.setTimeout = originalSetTimeout
+        globalThis.fetch = originalFetch
+        process.env.PATH = originalPath
+        if (typeof originalHome === "string") process.env.HOME = originalHome
+        else delete process.env.HOME
+      }
+    })
   it("credits the response to the dispatch account after a mid-flight rotation", async () => {
     const originalNow = Date.now
     const originalSetTimeout = globalThis.setTimeout
