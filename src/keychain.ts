@@ -287,7 +287,7 @@ function buildSuffixToDirCache(needed: Set<string>): Map<string, string> {
     const bare = dir.endsWith("/") ? dir.slice(0, -1) : dir
     for (const candidate of [bare, `${bare}/`]) {
       const suffix = keychainSuffixForDir(candidate)
-      if (needed.has(suffix) && !cache.has(suffix)) cache.set(suffix, bare)
+      if (needed.has(suffix) && !cache.has(suffix)) cache.set(suffix, candidate)
     }
   }
 

@@ -10,6 +10,13 @@ import {
 import {
   formatQuotaPrefix,
   maybeRotate,
+  standInAllowed,
+  replacementFor,
+  spentSources,
+  wouldCharge,
+  includedSpent,
+  balancerAllows,
+  selectionRecovery,
   noteRejection,
   spentRetryNow,
   clearSpentSince,
@@ -24,6 +31,7 @@ import {
   describeSelection,
   pickStartupAccount,
   recordRequest,
+  replacementView,
   resolveSessionCredentials,
   boundSource,
   probeTargets,
@@ -131,9 +139,11 @@ import {
   initAccounts,
   setActiveAccountSource,
   loadPersistedAccountSource,
+  lookForNewLogin,
   saveAccountSource,
   refreshAccountsList,
   refreshIfNeeded,
+  forceRefreshActiveAccount,
   listAccounts,
   type ClaudeCredentials,
 } from "./credentials.ts"
@@ -262,6 +272,9 @@ export async function withSpentRetry(
   }
 }
 
+const NO_CREDIT =
+  "Nothing was sent: paid credit is off and no allowed account has allowance left."
+
 // Server-side context editing is disabled for the rest of the process once the
 // API rejects it, so a run on a model or account that lacks the beta recovers
 // by retrying without it rather than failing every turn. Reset on restart.
@@ -279,14 +292,9 @@ export function topUpQuota(trigger: string): void {
   const cfg = getConfig()
   if (!cfg.quotaProbe) return
   const all = refreshAccountsList()
-  // A borrowed token is another account's: probing with it would file that
-  // account's usage under this one.
-  const targets = probeTargets(all, (a) => {
-    const renewed = refreshIfNeeded(a)
-    return renewed && credentialOwner(renewed, a.source) === a.source
-      ? renewed
-      : null
-  })
+  // Never a borrowed token: probing with it would file that account's usage
+  // under this one.
+  const targets = probeTargets(all, (a) => refreshIfNeeded(a, 60_000, null))
   const live = new Set(targets.map((t) => t.source))
   const accounts = all.filter((a) => live.has(a.source))
   if (targets.length === 0) return
@@ -363,6 +371,9 @@ const plugin: PluginWithOptions = async (
   initAccounts(accounts)
 
   let defaultAccountSource = accounts[0]?.source ?? null
+  // The default, only when start-up had to move off it: an idle one that
+  // expires later says nothing about the account in use.
+  let skippedDefault: string | null = null
 
   /**
    * Prefix a switcher row with that account's quota, e.g.
@@ -451,6 +462,8 @@ const plugin: PluginWithOptions = async (
       ) ?? accounts[0]
 
     setActiveAccountSource(defaultAccount.source)
+    skippedDefault =
+      credentialState(accounts[0]!) === "unusable" ? accounts[0]!.source : null
 
     log("plugin_init", {
       version: VERSION,
@@ -642,15 +655,11 @@ const plugin: PluginWithOptions = async (
       // fetch on open -- its prompts getter is synchronous and OpenCode rejects
       // a promise (verified: /provider/auth 500). Keeping the cache warm here is
       // what makes the switcher current when it is opened.
+      // First, look for a new login when nothing selected can serve, so it is
+      // probed and used on this tick and not when the list next expires.
+      if (timedOutSources.size > 0 || !selectionRecovery().anyUsable)
+        lookForNewLogin()
       topUpQuota("sync-tick")
-
-      if (timedOutSources.size > 0) {
-        try {
-          refreshAccountsList(true)
-        } catch {
-          // Tried again on the next tick.
-        }
-      }
 
       // Rotate on the timer too, not only after a response. Without this a
       // spent account is discovered by the NEXT request, which pays for the
@@ -970,7 +979,7 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            const latest = sessionCreds ?? getCachedCredentials()
+            let latest = sessionCreds ?? getCachedCredentials()
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -997,13 +1006,56 @@ const plugin: PluginWithOptions = async (
               ? credentialOwner(latest, requestedSource)
               : requestedSource
 
-            if (!latest) {
+            if (
+              !latest ||
+              latest.expiresAt <= Date.now() ||
+              (servingSource &&
+                !standInAllowed(
+                  servingSource,
+                  [
+                    requestedSource,
+                    getActiveAccount()?.source ?? null,
+                    skippedDefault,
+                  ],
+                  replacementView(ocSessionId),
+                ))
+            ) {
               log("fetch_no_credentials", { modelId: "unknown" })
               throw new Error(
                 tokenFileConfigured()
                   ? tokenFileError()
-                  : "Claude Code credentials are unavailable or expired. Run `claude` to refresh them.",
+                  : "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
               )
+            }
+
+            // One refusal for every send that would charge. It keeps an upstream
+            // answer's headers, so a refused 429 can still rotate the account.
+            const refusals = new WeakSet<Response>()
+            const refuse = async (
+              upstream = new Response(null, { status: 429 }),
+            ): Promise<Response> => {
+              log("fetch_refused_no_credit", { source: servingSource })
+              lookForNewLogin()
+              const plan = spentRetryNow()
+              const { response } = await withSpentRetry(upstream, {
+                ...plan,
+                message: `${NO_CREDIT} ${plan.message}`,
+              })
+              refusals.add(response)
+              return response
+            }
+
+            // Paid credit off is a hard stop: move to an allowed account with
+            // allowance left, or send nothing.
+            const view = replacementView(ocSessionId)
+            if (wouldCharge(servingSource, view)) {
+              const next = replacementFor(spentSources(), view)
+              const account = listAccounts().find((a) => a.source === next)
+              const creds = account && refreshIfNeeded(account, 60_000, null)
+              if (!creds || creds.expiresAt <= Date.now()) return refuse()
+              latest = creds
+              servingSource = next
+              steps.push("no-credit")
             }
 
             const requestInit = init ?? {}
@@ -1194,12 +1246,34 @@ const plugin: PluginWithOptions = async (
                 )
               }
               lastSent = { body: out, headers: sendHeaders }
-              return fetchWithRetry(requestUrl, {
-                ...requestInit,
-                body: out,
-                headers: wire(sendHeaders),
-              })
+              return sendAllowed(out, sendHeaders)
             }
+            // The one place that sends. Every attempt is checked, including
+            // fetchWithRetry's own, against what the previous one reported.
+            const sendAllowed = (
+              sendBody: BodyInit | null | undefined,
+              sendHeaders: Headers,
+            ): Promise<Response> =>
+              fetchWithRetry(
+                requestUrl,
+                { ...requestInit, body: sendBody, headers: wire(sendHeaders) },
+                undefined,
+                async (url, attempt) => {
+                  const charges = () =>
+                    wouldCharge(servingSource, replacementView(ocSessionId))
+                  if (charges()) return refuse()
+                  const res = await fetch(url, attempt)
+                  const quota = parseQuotaHeaders(res.headers)
+                  if (servingSource && includedSpent(quota))
+                    writeQuotaForAccount(servingSource, quota!)
+                  const retried = res.status === 429 || res.status === 529
+                  return retried && charges() ? refuse(res) : res
+                },
+              )
+
+            // Every retry keeps this request's account. The active one may be
+            // another by now, and possibly spent.
+            let token = latest.accessToken
 
             const startedAt = Date.now()
             let response = await send(body, headers)
@@ -1216,8 +1290,9 @@ const plugin: PluginWithOptions = async (
             if (response.status === 401) {
               steps.push("auth-401")
               let refreshed: ClaudeCredentials | null = null
+              const own = listAccounts().find((a) => a.source === servingSource)
               try {
-                refreshed = reloadCredentialsFromSource()
+                refreshed = own ? reloadCredentialsFromSource(own) : null
               } catch {}
 
               // The source had nothing newer, yet the server rejected this
@@ -1227,15 +1302,14 @@ const plugin: PluginWithOptions = async (
               // access token was rotated or revoked out from under it. A 401 is
               // proof enough to spend a refresh, which is safe now that
               // refreshing takes a per-account lock and re-reads first.
-              if (!refreshed || refreshed.accessToken === latest.accessToken) {
+              if (own && (!refreshed || refreshed.accessToken === token)) {
                 try {
                   log("stale_token_forcing_refresh", {
                     reason: "401 with no newer credentials at the source",
                     modelId,
                   })
-                  // A threshold of Infinity means "treat it as expired now".
-                  refreshed =
-                    refreshIfNeeded(undefined, Number.POSITIVE_INFINITY) ?? null
+                  // Renews this account only; on failure the 401 goes back.
+                  refreshed = forceRefreshActiveAccount(undefined, own)
                 } catch (err) {
                   log("stale_token_refresh_failed", {
                     error: err instanceof Error ? err.message : String(err),
@@ -1243,7 +1317,10 @@ const plugin: PluginWithOptions = async (
                 }
               }
 
-              if (refreshed && refreshed.accessToken !== latest.accessToken) {
+              if (refreshed && refreshed.accessToken !== token) {
+                // A borrowed token belongs to the account that lent it.
+                servingSource = credentialOwner(refreshed, servingSource)
+                token = refreshed.accessToken
                 const retryHeaders = buildRequestHeaders(
                   input,
                   requestInit,
@@ -1285,14 +1362,13 @@ const plugin: PluginWithOptions = async (
                       ? (stripTrailingAssistant(s)?.body ?? s)
                       : s
                   }
-                  const creds = getCachedCredentials()
                   const before = Date.now()
                   response = await send(
                     trimmed.body,
                     buildRequestHeaders(
                       input,
                       requestInit,
-                      creds?.accessToken ?? latest.accessToken,
+                      token,
                       modelId,
                       getExcludedBetas(modelId),
                     ),
@@ -1343,13 +1419,12 @@ const plugin: PluginWithOptions = async (
                 steps.push("ctx-off")
                 contextEdited = false
                 log("context_edit_disabled", { level: "warn", modelId })
-                const creds = getCachedCredentials()
                 response = await send(
                   withoutEditing(),
                   buildRequestHeaders(
                     input,
                     requestInit,
-                    creds?.accessToken ?? latest.accessToken,
+                    token,
                     modelId,
                     getExcludedBetas(modelId),
                   ),
@@ -1388,13 +1463,11 @@ const plugin: PluginWithOptions = async (
               })
 
               // Rebuild headers without the excluded beta and retry
-              const currentCreds = getCachedCredentials()
-              const retryToken = currentCreds?.accessToken ?? latest.accessToken
               const newExcluded = getExcludedBetas(modelId)
               const newHeaders = buildRequestHeaders(
                 input,
                 requestInit,
-                retryToken,
+                token,
                 modelId,
                 newExcluded,
               )
@@ -1411,14 +1484,20 @@ const plugin: PluginWithOptions = async (
               const refusedSource = servingSource
               const rotated = noteRejection(refusedSource, response.headers)
               const rotatedCreds = rotated ? getCachedCredentials() : null
+              const owner =
+                rotatedCreds &&
+                credentialOwner(rotatedCreds, rotated?.source ?? servingSource)
+              // The rotation is global: this session may have declined credits
+              // or reserve that the new account would spend.
               if (
                 rotatedCreds &&
-                rotatedCreds.accessToken !== latest.accessToken
+                rotatedCreds.accessToken !== token &&
+                rotatedCreds.expiresAt > Date.now() &&
+                owner &&
+                balancerAllows(owner, replacementView(ocSessionId))
               ) {
-                servingSource = credentialOwner(
-                  rotatedCreds,
-                  rotated?.source ?? servingSource,
-                )
+                servingSource = owner
+                token = rotatedCreds.accessToken
                 steps.push(
                   `rotate:${accountKey(refusedSource ?? "?")}>${accountKey(servingSource ?? "?")}`,
                 )
@@ -1445,7 +1524,7 @@ const plugin: PluginWithOptions = async (
             // Still refused after rotating: the pool is spent, not congested.
             // Tell OpenCode when the next account is really back, and retry
             // within a minute so a reset or an added account is picked up.
-            if (response.status === 429) {
+            if (response.status === 429 && !refusals.has(response)) {
               const raw = parseInt(
                 response.headers.get("retry-after") ?? "",
                 10,
@@ -1456,6 +1535,7 @@ const plugin: PluginWithOptions = async (
                 serverS * 1000 > getMaxRetryDelayMs()
               ) {
                 steps.push("spent")
+                lookForNewLogin()
                 const plan = spentRetryNow(serverS)
                 const spent = await withSpentRetry(response, plan)
                 response = spent.response
@@ -1473,12 +1553,7 @@ const plugin: PluginWithOptions = async (
               const hooked = await runResponse(
                 response,
                 { ...hookCtx, ...lastSent },
-                (resendBody, resendHeaders) =>
-                  fetchWithRetry(requestUrl, {
-                    ...requestInit,
-                    body: resendBody,
-                    headers: wire(resendHeaders),
-                  }),
+                sendAllowed,
                 hookStats,
               )
               if (hooked !== response) {

@@ -1401,7 +1401,7 @@ describe("a chosen reset format", () => {
 })
 
 describe("servedBy", () => {
-  const key = (s: string) => (s === "src-1" ? "acme-1" : s)
+  const key = (s: string) => (s === "src-1" ? ["acme-1", s] : [s])
   it("sums the id key and the pre-migration source key", () => {
     assert.equal(servedBy({ "acme-1": 3, "src-1": 2 }, "src-1", key), 5)
     assert.equal(servedBy({ "src-1": 2 }, "src-1", key), 2)

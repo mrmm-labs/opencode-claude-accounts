@@ -50,7 +50,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # upload release assets
-      id-token: write # npm provenance and trusted publishing
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,11 +67,9 @@ jobs:
       - run: pnpm run build
       - run: pnpm test
 
-      # Node 24 ships npm 11, which publishes through npm trusted publishing (OIDC).
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
 
       - name: Pack
         id: pack
@@ -86,12 +83,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.release-please.outputs.tag }}" "${{ steps.pack.outputs.file }}" "${{ steps.pack.outputs.file }}.sha256" --clobber
 
-      # NPM_TOKEN is only needed until trusted publishing is configured on npmjs.com;
-      # without it npm authenticates through the workflow's OIDC token.
-      - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "${{ steps.pack.outputs.file }}" --provenance --access public
+  packages:
+    needs: publish
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/packages.yml
 
   # A release carries PNGs only for the features whose files changed since the
   # previous tag, and none when nothing visible changed. Rendered from demo accounts.
