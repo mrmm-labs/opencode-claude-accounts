@@ -363,6 +363,9 @@ const plugin: PluginWithOptions = async (
   initAccounts(accounts)
 
   let defaultAccountSource = accounts[0]?.source ?? null
+  // The default, only when start-up had to move off it: an idle one that
+  // expires later says nothing about the account in use.
+  let skippedDefault: string | null = null
 
   /**
    * Prefix a switcher row with that account's quota, e.g.
@@ -451,6 +454,8 @@ const plugin: PluginWithOptions = async (
       ) ?? accounts[0]
 
     setActiveAccountSource(defaultAccount.source)
+    skippedDefault =
+      credentialState(accounts[0]!) === "unusable" ? accounts[0]!.source : null
 
     log("plugin_init", {
       version: VERSION,
@@ -994,7 +999,11 @@ const plugin: PluginWithOptions = async (
               (servingSource &&
                 !standInAllowed(
                   servingSource,
-                  [requestedSource, defaultAccountSource],
+                  [
+                    requestedSource,
+                    getActiveAccount()?.source ?? null,
+                    skippedDefault,
+                  ],
                   replacementView(ocSessionId),
                 ))
             ) {
