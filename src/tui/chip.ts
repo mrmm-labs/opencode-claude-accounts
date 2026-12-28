@@ -17,7 +17,6 @@ import type {
 } from "../balance/index.ts"
 import type { BalanceStrategy } from "../config.ts"
 import {
-  accountKey,
   accountReadKeys,
   creditHeadroom,
   formatDuration,
@@ -665,14 +664,12 @@ export function formatChip(input: ChipInput): string {
 export function servedBy(
   requests: Record<string, number> | undefined,
   source: string,
-  keyOf: (source: string) => string = accountKey,
+  keysOf: (source: string) => string[] = accountReadKeys,
 ): number | undefined {
-  const id = keyOf(source)
-  const byId = requests?.[id]
-  const bySource = id === source ? undefined : requests?.[source]
-  return byId === undefined && bySource === undefined
-    ? undefined
-    : (byId ?? 0) + (bySource ?? 0)
+  const rows = keysOf(source)
+    .map((k) => requests?.[k])
+    .filter((n) => n !== undefined)
+  return rows.length ? rows.reduce((a, b) => a + b, 0) : undefined
 }
 
 /**
