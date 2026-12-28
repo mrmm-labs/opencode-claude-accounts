@@ -2561,6 +2561,7 @@ describe("quota attribution — the account that served, not the one now active"
   })
   for (const [name, config, selection, otherSpent, sent] of [
     ["the only other one is spent", {}, null, true, []],
+    ["it was dead at start and the other one is spent", {}, null, true, []],
     ["another one is healthy", {}, null, false, ["Bearer token-b"]],
     ["a dead pin meets a spent other one", {}, "acct-a", true, []],
     ["a dead pin meets a healthy one", {}, "acct-a", false, ["Bearer token-b"]],
@@ -2614,7 +2615,11 @@ describe("quota attribution — the account that served, not the one now active"
           if (selection) await writeFile(join(data, "selection.txt"), selection)
           const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
             // A pin dead from the start, or an account that runs out later.
-            aExpiresAt: Date.now() + (selection ? -1000 : 30 * 60_000),
+            aExpiresAt:
+              Date.now() +
+              (selection || name.includes("dead at start")
+                ? -1000
+                : 30 * 60_000),
             bExpiresAt: Date.now() + 8 * 60 * 60_000,
             bRefreshResult: "success",
           })
@@ -2670,6 +2675,95 @@ describe("quota attribution — the account that served, not the one now active"
           globalThis.setTimeout = originalSetTimeout
           globalThis.fetch = originalFetch
           process.env.PATH = originalPath
+          if (typeof originalHome === "string") process.env.HOME = originalHome
+          else delete process.env.HOME
+        }
+      })
+
+  for (const [name, preset, selection, otherSpent] of [
+    ["a valid but ejected pin", false, "acct-b", "ejected"],
+    ["a spent pin", false, "acct-b", "spent"],
+    ["no pin, a healthy bound account", true, null, null],
+  ] as const)
+    for (const session of preset ? ["s"] : [undefined, "s"])
+      it(`an expired unused default does not stop the request: ${name}${session ? " (bound session)" : ""}`, async () => {
+        const originalHome = process.env.HOME
+        const originalNow = Date.now
+        const originalFetch = globalThis.fetch
+        const originalSetTimeout = globalThis.setTimeout
+        const tempHome = await mkdtemp(join(tmpdir(), "claude-idle-"))
+        process.env.HOME = tempHome
+        globalThis.setTimeout = (() => ({
+          unref() {},
+        })) as unknown as typeof setTimeout
+
+        try {
+          const now = Math.floor(Date.now() / 1000)
+          const file = join(tempHome, ".config/opencode/claude-auth.jsonc")
+          const data = join(tempHome, ".local/share/opencode/claude-auth")
+          await mkdir(dirname(file), { recursive: true })
+          await mkdir(data, { recursive: true })
+          await writeFile(
+            file,
+            JSON.stringify({
+              useCredits: false,
+              quotaProbe: false,
+              ...(preset
+                ? { preset: "p", presets: { p: { accounts: ["acct-b"] } } }
+                : {}),
+            }),
+          )
+          const quota = otherSpent === "spent" ? spent(now) : {}
+          await writeFile(
+            join(data, "quota.json"),
+            JSON.stringify({ "acct-b": quota }),
+          )
+          if (selection) await writeFile(join(data, "selection.txt"), selection)
+          const { helpersModule, tempDir } =
+            await loadHelpersWithMultiAccountKeychain({
+              aExpiresAt: Date.now() + 30 * 60_000,
+              bExpiresAt: Date.now() + 8 * 60 * 60_000,
+              bRefreshResult: "success",
+            })
+          // What a 429 with no reset time leaves behind.
+          if (otherSpent === "ejected") {
+            const balancer = (await import(
+              pathToFileURL(join(tempDir, "balance/balancer.ts")).href
+            )) as typeof import("./balance/balancer.ts")
+            balancer.eject("acct-b", { ejectFor: 60 * 60_000 })
+          }
+          const mod = helpersModule as unknown as {
+            default: (i: never) => Promise<unknown>
+          }
+          const tokens: string[] = []
+          globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+            tokens.push(new Headers(init?.headers).get("authorization")!)
+            return new Response("{}")
+          }) as typeof fetch
+
+          const plugin = await mod.default({} as never)
+          const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+          const authConfig = await typed.auth!.loader!(
+            async () => ({
+              type: "oauth",
+              refresh: "refresh",
+              access: "access",
+              expires: Date.now() + 60_000,
+            }),
+            { models: {} },
+          )
+          tokens.length = 0
+          Date.now = () => originalNow() + 45 * 60_000
+          await authConfig.fetch("https://api.anthropic.com/v1/messages", {
+            method: "POST",
+            headers: session ? { "x-claude-auth-session": session } : {},
+            body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
+          })
+          assert.deepEqual(tokens, ["Bearer token-b"])
+        } finally {
+          Date.now = originalNow
+          globalThis.setTimeout = originalSetTimeout
+          globalThis.fetch = originalFetch
           if (typeof originalHome === "string") process.env.HOME = originalHome
           else delete process.env.HOME
         }

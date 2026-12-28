@@ -127,7 +127,10 @@ export function standInAllowed(
   nowMs: number = Date.now(),
 ): boolean {
   const accounts = listAccounts()
-  const pin = pinOf(loadPersistedAccountSource())
+  const stored = loadPersistedAccountSource()
+  // A live pin means exactly that account, spent or not.
+  if (serving === pinOf(liveSelection(stored, accounts, nowMs))) return true
+  const pin = pinOf(stored)
   const ranOut = [pin, ...origins].some((source) => {
     if (!source || source === serving) return false
     const creds = accounts.find((a) => a.source === source)?.credentials
