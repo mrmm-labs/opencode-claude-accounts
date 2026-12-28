@@ -99,7 +99,8 @@ async function loadCredentialsWithCountingKeychain(
   throw new Error("oauth disabled in test harness")
 }
 
-export function execSync() {
+export function execSync(_command, options) {
+  globalThis.__cliDirs?.push(options.env.CLAUDE_CONFIG_DIR ?? "unset")
   return ""
 }
 `,
@@ -1222,6 +1223,37 @@ describe("refreshViaCli command shape", () => {
   })
 })
 
+describe("CLI refresh", () => {
+  it("starts the CLI on the account's own config folder", async () => {
+    const inherited = process.env.CLAUDE_CONFIG_DIR
+    const dirs: string[] = []
+    const g = globalThis as { __cliDirs?: string[] }
+    try {
+      const { credentialsModule } = await loadCredentialsWithCountingKeychain(1)
+      g.__cliDirs = dirs
+      process.env.CLAUDE_CONFIG_DIR = "/inherited"
+      for (const [source, configDir] of [
+        ["Claude Code-credentials", "/home/.claude"],
+        ["Claude Code-credentials-00000000", "/home/.work/"],
+      ])
+        credentialsModule.refreshIfNeeded({
+          label: "a",
+          source,
+          configDir,
+          credentials: {
+            accessToken: "at",
+            refreshToken: "rt",
+            expiresAt: 1,
+          },
+        } as never)
+      assert.deepEqual(dirs, ["unset", "/home/.work/"])
+    } finally {
+      delete g.__cliDirs
+      if (inherited === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = inherited
+    }
+  })
+})
 describe("parseOAuthResponse", () => {
   const now = 1_700_000_000_000
   const currentRefresh = "sk-ant-ort01-current"
