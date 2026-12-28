@@ -40,6 +40,23 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.6.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.5.1...v5.6.0) (2026-12-28)
+
+
+### Features
+
+* **credentials:** use a mounted token file as the only account ([#76](https://github.com/mrmm-labs/opencode-claude-accounts/issues/76)) ([04e700b](https://github.com/mrmm-labs/opencode-claude-accounts/commit/04e700bd8da642bc49ccef15d3ce5ad3eeee5681))
+* **models:** model per task, quick_task, and asking before going up ([#83](https://github.com/mrmm-labs/opencode-claude-accounts/issues/83)) ([d88b910](https://github.com/mrmm-labs/opencode-claude-accounts/commit/d88b91026f5d160e1061fba6843b3850525b165b))
+* **otel:** service name and error kind only as settings ([#77](https://github.com/mrmm-labs/opencode-claude-accounts/issues/77)) ([c1093a2](https://github.com/mrmm-labs/opencode-claude-accounts/commit/c1093a25ccdcc59931b3f9f0d6c1e9ab24686ca2))
+
+
+### Bug Fixes
+
+* close five paid-credit gaps in renewal, readings and refusals ([#87](https://github.com/mrmm-labs/opencode-claude-accounts/issues/87)) ([a3f919b](https://github.com/mrmm-labs/opencode-claude-accounts/commit/a3f919b7635a0879ea8ed44284ab042cda812baf))
+* **otel:** send no error text from a failed tool call by default ([#82](https://github.com/mrmm-labs/opencode-claude-accounts/issues/82)) ([07ae0f9](https://github.com/mrmm-labs/opencode-claude-accounts/commit/07ae0f94229d6988e182276770c43775cf530455))
+* retry on the account the request went out on ([#84](https://github.com/mrmm-labs/opencode-claude-accounts/issues/84)) ([31a9cd4](https://github.com/mrmm-labs/opencode-claude-accounts/commit/31a9cd4f86f81a0ffed5844851d9ef72dcdbf2f7))
+* send nothing when paid credit is off and no account has allowance left ([#85](https://github.com/mrmm-labs/opencode-claude-accounts/issues/85)) ([5cf0ed8](https://github.com/mrmm-labs/opencode-claude-accounts/commit/5cf0ed894a7f0e04d08f64bb26fb96e46731bc1a))
+
 ## [5.5.1](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.5.0...v5.5.1) (2026-12-28)
 
 
