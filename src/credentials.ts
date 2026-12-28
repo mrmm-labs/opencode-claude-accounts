@@ -39,6 +39,9 @@ const accountCacheMap = new Map<
 // account whose token was actually used; the requested account never owns them.
 const lentOwners = new WeakMap<ClaudeCredentials, string>()
 const LEND_COOLDOWN_MS = 5 * 60_000
+const RENEW_RETRY_MS = 60_000
+const renewFailedAt = new Map<string, number>()
+const cliFailedAt = new Map<string, number>()
 const lentTo = new Map<string, { creds: ClaudeCredentials; until: number }>()
 
 export function credentialOwner(
@@ -762,7 +765,13 @@ export function refreshIfNeeded(
   const isSuffixedAccount =
     target.source !== PRIMARY_SERVICE &&
     target.source.startsWith(PRIMARY_SERVICE + "-")
-  const cliSucceeded = refreshViaCli(target.configDir, isSuffixedAccount)
+  // A failed CLI run blocks for up to 2x60 s, so it is not repeated at once.
+  const failedRecently =
+    Date.now() - (cliFailedAt.get(target.source) ?? 0) < RENEW_RETRY_MS
+  const cliSucceeded =
+    !failedRecently && refreshViaCli(target.configDir, isSuffixedAccount)
+  if (!cliSucceeded && !failedRecently)
+    cliFailedAt.set(target.source, Date.now())
   if (!cliSucceeded) {
     const fallback = tryFallbackAccount(target.source)
     if (fallback) {
@@ -786,22 +795,14 @@ export function refreshIfNeeded(
     return null
   }
 
-  let refreshed = refreshAccount(target.source, target.configDir)
-  if (
-    (!refreshed || refreshed.expiresAt <= Date.now() + 60_000) &&
-    isSuffixedAccount
-  ) {
-    const primaryRefreshed = refreshAccount(PRIMARY_SERVICE)
-    if (primaryRefreshed && primaryRefreshed.expiresAt > Date.now() + 60_000) {
-      refreshed = primaryRefreshed
-    }
-  }
+  const refreshed = refreshAccount(target.source, target.configDir)
 
   if (refreshed && refreshed.expiresAt > Date.now() + 60_000) {
     target.credentials = refreshed
     return refreshed
   }
 
+  cliFailedAt.set(target.source, Date.now())
   log("refresh_exhausted", {
     source: target.source,
     hadCredentials: !!refreshed,
@@ -890,14 +891,18 @@ export function reloadActiveAccount(): void {
  * Refresh the active account's credentials via OAuth even though they
  * still look valid locally. Used on 401 when the source still holds the
  * rejected token (revoked, the claude CLI hasn't refreshed it yet).
+ * Renews the given account or nothing: borrowing another one's token would skip
+ * the balancer's credit and pin checks. A failure is not retried for a minute.
  * On success the account, its source, and the cache are all updated.
  * The refresh function is injectable for tests.
  */
 export function forceRefreshActiveAccount(
   refresh: (refreshToken: string) => ClaudeCredentials | null = refreshViaOAuth,
+  account: ClaudeAccount | null = getActiveAccount(),
 ): ClaudeCredentials | null {
-  const account = getActiveAccount()
   if (!account?.credentials.refreshToken) return null
+  const failedAt = renewFailedAt.get(account.source) ?? 0
+  if (Date.now() - failedAt < RENEW_RETRY_MS) return null
 
   const renewed = renewAccount(account, Number.POSITIVE_INFINITY, refresh)
   if (renewed && renewed !== "busy") {
@@ -908,6 +913,8 @@ export function forceRefreshActiveAccount(
     return renewed
   }
 
+  // Busy means another process is renewing it: the next reload picks it up.
+  if (renewed === null) renewFailedAt.set(account.source, Date.now())
   log("force_refresh_failed", { source: account.source })
   return null
 }

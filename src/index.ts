@@ -136,6 +136,7 @@ import {
   saveAccountSource,
   refreshAccountsList,
   refreshIfNeeded,
+  forceRefreshActiveAccount,
   listAccounts,
   type ClaudeCredentials,
 } from "./credentials.ts"
@@ -1213,9 +1214,8 @@ const plugin: PluginWithOptions = async (
                     reason: "401 with no newer credentials at the source",
                     modelId,
                   })
-                  // A threshold of Infinity means "treat it as expired now".
-                  refreshed =
-                    refreshIfNeeded(own, Number.POSITIVE_INFINITY) ?? null
+                  // Renews this account only; on failure the 401 goes back.
+                  refreshed = forceRefreshActiveAccount(undefined, own)
                 } catch (err) {
                   log("stale_token_refresh_failed", {
                     error: err instanceof Error ? err.message : String(err),

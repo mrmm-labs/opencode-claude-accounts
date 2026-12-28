@@ -9,10 +9,6 @@
  *   1. Happy path — fresh primary credentials, no refresh expected.
  *   2. Expired primary — OAuth refresh fails (bogus refresh token), CLI shim
  *      "refreshes" the primary entry, request succeeds.
- *   3. Bug 1 — active account is a stale *suffixed* keychain entry; the CLI
- *      shim writes fresh credentials to the primary entry only (replicating
- *      the real Claude CLI behaviour), and the plugin must fall back to the
- *      primary entry.
  *
  * Safety:
  *   - The real keychain is only ever *read* (once, to obtain a valid access
@@ -401,32 +397,6 @@ const scenarios: Scenario[] = [
       READ_PRIMARY, // initial read: stale
       "claude -p", // CLI refresh triggered
       READ_PRIMARY, // post-refresh re-read: fresh
-    ],
-    expected: () => [
-      { event: "plugin_init" },
-      { event: "fetch_response", fields: { status: 200 } },
-    ],
-  },
-  {
-    name: "bug1-suffixed-fallback",
-    setup: (sandbox, realBlob) => {
-      writeDump(sandbox, [PRIMARY_SERVICE, sandbox.suffixedService])
-      writeFileSync(
-        join(sandbox.stateDir, `${PRIMARY_SERVICE}.json`),
-        staleBlob(),
-      )
-      writeFileSync(
-        join(sandbox.stateDir, `${sandbox.suffixedService}.json`),
-        staleBlob(),
-      )
-      writeFileSync(join(sandbox.stateDir, "fresh-primary.json"), realBlob)
-      setAccountSource(sandbox.suffixedService)
-    },
-    shimExpected: (sandbox) => [
-      `find-generic-password -s ${sandbox.suffixedService} -w`, // initial read: stale
-      `claude -p . --model haiku CLAUDE_CONFIG_DIR=${sandbox.fakeConfigDir}`, // CLI refresh, correct config dir threaded through
-      `find-generic-password -s ${sandbox.suffixedService} -w`, // re-read suffixed: still stale (CLI wrote to primary)
-      READ_PRIMARY, // Bug 1 fix: fall back to the primary entry
     ],
     expected: () => [
       { event: "plugin_init" },

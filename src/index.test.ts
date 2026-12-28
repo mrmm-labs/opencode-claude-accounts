@@ -284,9 +284,12 @@ async function loadHelpersWithMultiAccountKeychain(opts: {
   bExpiresAt: number
   bRefreshResult: "success" | "fail"
   aRefreshes?: boolean
+  sources?: readonly [string, string]
 }): Promise<{
   helpersModule: typeof import("./index.ts")
+  tempDir: string
 }> {
+  const [a, b] = opts.sources ?? ["acct-a", "acct-b"]
   const tempDir = await mkdtemp(
     join(tmpdir(), "opencode-claude-auth-multi-acct-"),
   )
@@ -300,17 +303,17 @@ let credsB = { accessToken: "token-b", refreshToken: "", expiresAt: ${opts.bExpi
 
 export function readAllClaudeAccounts() {
   return [
-    { label: "Account 1", source: "acct-a", credentials: credsA },
-    { label: "Account 2", source: "acct-b", credentials: credsB },
+    { label: "Account 1", source: "${a}", credentials: credsA },
+    { label: "Account 2", source: "${b}", credentials: credsB },
   ]
 }
 
 export function refreshAccount(source) {
-  if (source === "acct-a" && ${opts.aRefreshes === true}) {
+  if (source === "${a}" && ${opts.aRefreshes === true}) {
     credsA = { ...credsA, accessToken: "token-a-refreshed" }
     return credsA
   }
-  if (source !== "acct-b") return null
+  if (source !== "${b}") return null
   ${
     opts.bRefreshResult === "success"
       ? `credsB = { accessToken: "token-b-refreshed", refreshToken: "", expiresAt: Date.now() + 10 * 60 * 60 * 1000 }
@@ -330,7 +333,7 @@ export const PRIMARY_SERVICE = "Claude Code-credentials"
     pathToFileURL(join(tempDir, "index.ts")).href
   )
 
-  return { helpersModule }
+  return { helpersModule, tempDir }
 }
 
 function makeCreds(overrides?: Partial<ClaudeCredentials>): ClaudeCredentials {
@@ -2463,6 +2466,163 @@ describe("quota attribution — the account that served, not the one now active"
         else delete process.env.HOME
       }
     })
+  for (const [name, a, b, selection] of [
+    ["its own refresh fails", "acct-a", "acct-b", null],
+    ["the account is pinned", "acct-a", "acct-b", "acct-a"],
+    [
+      "a suffixed account cannot refresh",
+      "Claude Code-credentials-aabbccdd",
+      "Claude Code-credentials",
+      null,
+    ],
+  ] as const)
+    it(`never borrows a token after a 401 when ${name}`, async () => {
+      const originalHome = process.env.HOME
+      const originalPath = process.env.PATH
+      const originalFetch = globalThis.fetch
+      const originalSetTimeout = globalThis.setTimeout
+      const tempHome = await mkdtemp(
+        join(tmpdir(), "opencode-claude-auth-own-"),
+      )
+      process.env.HOME = tempHome
+      process.env.PATH = tempHome // no `claude` CLI to refresh through
+      globalThis.setTimeout = (() => ({
+        unref() {},
+      })) as unknown as typeof setTimeout
+
+      try {
+        const now = Math.floor(Date.now() / 1000)
+        const config = join(tempHome, ".config/opencode/claude-auth.jsonc")
+        const data = join(tempHome, ".local/share/opencode/claude-auth")
+        await mkdir(dirname(config), { recursive: true })
+        await mkdir(data, { recursive: true })
+        await writeFile(config, `{ "useCredits": false }`)
+        await writeFile(
+          join(data, "quota.json"),
+          JSON.stringify({
+            [b]: {
+              observedAt: now,
+              fiveHour: { utilization: 1, resetsAt: now + 3600 },
+            },
+          }),
+        )
+        if (selection) await writeFile(join(data, "selection.txt"), selection)
+        const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+          aExpiresAt: Date.now() + 8 * 60 * 60_000,
+          bExpiresAt: Date.now() + 8 * 60 * 60_000,
+          bRefreshResult: "success",
+          sources: [a, b],
+        })
+        const mod = helpersModule as unknown as {
+          default: (i: never) => Promise<unknown>
+        }
+        const tokens: string[] = []
+        globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+          tokens.push(new Headers(init?.headers).get("authorization")!)
+          return new Response("{}", { status: 401 })
+        }) as typeof fetch
+
+        const plugin = await mod.default({} as never)
+        const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+        const authConfig = await typed.auth!.loader!(
+          async () => ({
+            type: "oauth",
+            refresh: "refresh",
+            access: "access",
+            expires: Date.now() + 60_000,
+          }),
+          { models: {} },
+        )
+        const response = await authConfig.fetch(
+          "https://api.anthropic.com/v1/messages",
+          {
+            method: "POST",
+            headers: { "x-claude-auth-session": "s" },
+            body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
+          },
+        )
+
+        assert.equal(response.status, 401)
+        assert.deepEqual(tokens, ["Bearer token-a"])
+      } finally {
+        globalThis.setTimeout = originalSetTimeout
+        globalThis.fetch = originalFetch
+        process.env.PATH = originalPath
+        if (typeof originalHome === "string") process.env.HOME = originalHome
+        else delete process.env.HOME
+      }
+    })
+
+  it("does not run the CLI again right after it failed", async () => {
+    const originalPath = process.env.PATH
+    const bin = await mkdtemp(join(tmpdir(), "opencode-claude-auth-cli-"))
+    const calls = join(bin, "calls")
+    await writeFile(
+      join(bin, "claude"),
+      `#!/bin/sh\necho "x $1" >> "${calls}"\nexit 1\n`,
+      { mode: 0o755 },
+    )
+    process.env.PATH = bin
+    try {
+      const { tempDir } = await loadHelpersWithMultiAccountKeychain({
+        aExpiresAt: Date.now() - 1000,
+        bExpiresAt: Date.now() - 1000,
+        bRefreshResult: "fail",
+      })
+      const credentials = (await import(
+        pathToFileURL(join(tempDir, "credentials.ts")).href
+      )) as typeof import("./credentials.ts")
+      const account = {
+        label: "Account 1",
+        source: "acct-a",
+        credentials: {
+          accessToken: "token-a",
+          refreshToken: "",
+          expiresAt: Date.now() - 1000,
+        },
+      }
+      credentials.initAccounts([account])
+      credentials.refreshIfNeeded(account)
+      credentials.refreshIfNeeded(account)
+      // One call makes two attempts.
+      const runs = (await readFile(calls, "utf8")).match(/^x -p/gm)
+      assert.equal(runs?.length, 2)
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+  it("does not take the primary's token for a suffixed account the CLI left stale", async () => {
+    const originalPath = process.env.PATH
+    const bin = await mkdtemp(join(tmpdir(), "opencode-claude-auth-cli-"))
+    await writeFile(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    process.env.PATH = bin
+    try {
+      const source = "Claude Code-credentials-aabbccdd"
+      const { tempDir } = await loadHelpersWithMultiAccountKeychain({
+        aExpiresAt: Date.now() - 1000,
+        bExpiresAt: Date.now() + 8 * 60 * 60_000,
+        bRefreshResult: "success",
+        sources: [source, "Claude Code-credentials"],
+      })
+      const credentials = (await import(
+        pathToFileURL(join(tempDir, "credentials.ts")).href
+      )) as typeof import("./credentials.ts")
+      const account = {
+        label: "Account 1",
+        source,
+        configDir: bin,
+        credentials: {
+          accessToken: "token-a",
+          refreshToken: "",
+          expiresAt: Date.now() - 1000,
+        },
+      }
+      credentials.initAccounts([account])
+      assert.equal(credentials.refreshIfNeeded(account), null)
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
   it("credits the response to the dispatch account after a mid-flight rotation", async () => {
     const originalNow = Date.now
     const originalSetTimeout = globalThis.setTimeout

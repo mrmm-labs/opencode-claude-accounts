@@ -910,6 +910,33 @@ describe("credential caching", () => {
     assert.equal(account.credentials.accessToken, "rejected-token")
   })
 
+  it("forceRefreshActiveAccount does not retry right after a refusal", async () => {
+    const now = Date.now()
+    const { credentialsModule, keychainModule } =
+      await loadCredentialsWithCountingKeychain(now + 10 * 60_000)
+    const account = {
+      label: "Account 1",
+      source: "keychain",
+      credentials: {
+        accessToken: "rejected-token",
+        refreshToken: "refresh-token",
+        expiresAt: now + 10 * 60_000,
+      },
+    }
+    keychainModule.__setCredentials({ ...account.credentials })
+    credentialsModule.initAccounts([account])
+    let calls = 0
+    const refuse = () => {
+      calls++
+      return null
+    }
+
+    credentialsModule.forceRefreshActiveAccount(refuse)
+    credentialsModule.forceRefreshActiveAccount(refuse)
+
+    assert.equal(calls, 1)
+  })
+
   it("forceRefreshActiveAccount takes the login another process already renewed", async () => {
     const now = Date.now()
     const { credentialsModule } = await loadCredentialsWithCountingKeychain(
