@@ -7,7 +7,7 @@ import {
   rmSync,
   readdirSync,
 } from "node:fs"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
 import { before, describe, it } from "node:test"
@@ -287,6 +287,7 @@ async function loadHelpersWithMultiAccountKeychain(opts: {
   bRefreshResult: "success" | "fail"
   aRefreshes?: boolean
   sources?: readonly [string, string]
+  withC?: boolean
 }): Promise<{
   helpersModule: typeof import("./index.ts")
   tempDir: string
@@ -307,6 +308,7 @@ export function readAllClaudeAccounts() {
   return [
     { label: "Account 1", source: "${a}", credentials: credsA },
     { label: "Account 2", source: "${b}", credentials: credsB },
+    ${opts.withC ? `{ label: "Account 3", source: "acct-c", credentials: { accessToken: "token-c", refreshToken: "", expiresAt: ${opts.aExpiresAt > Date.now() ? opts.aExpiresAt : Date.now() + 8 * 3600_000} } },` : ""}
   ]
 }
 
@@ -3423,6 +3425,7 @@ describe("hooks for other plugins", () => {
           status: "rejected",
         },
       }
+    if (kind === "nearly") return five(0.96)
     if (kind === "reset")
       return { ...five(1, now - 60), observedAt: now - 3600 }
     if (kind === "undated") return { ...five(1), observedAt: now - 3600 }
@@ -3432,10 +3435,13 @@ describe("hooks for other plugins", () => {
   type State = {
     a: Reading
     b: Reading
-    expired: "no" | "a" | "b"
+    expired: "no" | "a" | "b" | "both"
     mode: "plain" | "preset" | "door" | "reserved"
     pin: null | "acct-a" | "acct-b"
-    deniedBy: "config" | "session"
+    deniedBy: "config" | "session" | "nobody"
+    shared?: boolean
+    /** A third account, only there when set. */
+    c?: Reading
   }
 
   async function sendIn(
@@ -3449,7 +3455,7 @@ describe("hooks for other plugins", () => {
     const tempHome = await mkdtemp(join(tmpdir(), "claude-nocredit-"))
     process.env.HOME = tempHome
     const originalPath = process.env.PATH
-    process.env.PATH = tempHome // no `claude` CLI to renew through
+    process.env.PATH = tempHome // only the stand-in `claude` below
     globalThis.setTimeout = (() => ({
       unref() {},
     })) as unknown as typeof setTimeout
@@ -3463,6 +3469,7 @@ describe("hooks for other plugins", () => {
         file,
         JSON.stringify({
           quotaProbe: false,
+          ...(state.shared ? { bindBy: "none" } : {}),
           ...(state.deniedBy === "config" ? { useCredits: false } : {}),
           ...(state.mode === "preset"
             ? { preset: "p", presets: { p: { accounts: ["acct-b"] } } }
@@ -3485,17 +3492,26 @@ describe("hooks for other plugins", () => {
         JSON.stringify({
           "acct-a": reading(state.a, now),
           "acct-b": reading(state.b, now),
+          ...(state.c ? { "acct-c": reading(state.c, now) } : {}),
         }),
       )
       // The temp name taken by a directory: every later write of the cache fails.
       if (blockWrites) await mkdir(join(data, `quota.json.tmp-${process.pid}`))
+      // A `claude` that only counts its runs: each would be a billable request.
+      const cli = join(tempHome, "cli-runs")
+      await writeFile(
+        join(tempHome, "claude"),
+        `#!/bin/sh\n[ "$1" = --version ] || echo x >> "${cli}"\nexit 1\n`,
+        { mode: 0o755 },
+      )
       if (state.pin) await writeFile(join(data, "selection.txt"), state.pin)
       const dead = Date.now() - 60_000
       const alive = Date.now() + 8 * 60 * 60_000
       const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
-        aExpiresAt: state.expired === "a" ? dead : alive,
-        bExpiresAt: state.expired === "b" ? dead : alive,
+        aExpiresAt: ["a", "both"].includes(state.expired) ? dead : alive,
+        bExpiresAt: ["b", "both"].includes(state.expired) ? dead : alive,
         bRefreshResult: "fail",
+        withC: !!state.c,
       })
       const mod = helpersModule as unknown as {
         default: (i: never) => Promise<unknown>
@@ -3518,6 +3534,10 @@ describe("hooks for other plugins", () => {
         { models: {} },
       )
       sent.length = 0
+      // Only the request's own renewals count, after the retry cooldown.
+      await rm(cli, { force: true })
+      const realNow = Date.now
+      Date.now = () => realNow() + 61_000
       // Retry pauses end at once.
       globalThis.setTimeout = ((fn: () => void) =>
         originalSetTimeout(fn, 0)) as unknown as typeof setTimeout
@@ -3537,7 +3557,12 @@ describe("hooks for other plugins", () => {
       } catch (err) {
         text = String(err)
       }
-      return { sent, status, text }
+      const cliRuns = (await readFile(cli, "utf8").catch(() => "")).length / 2
+      Date.now = realNow
+      const cache = JSON.parse(
+        await readFile(join(data, "quota.json"), "utf8"),
+      ) as Record<string, { observedAt: number }>
+      return { sent, status, text, cliRuns, cache }
     } finally {
       globalThis.fetch = originalFetch
       process.env.PATH = originalPath
@@ -3726,6 +3751,61 @@ describe("hooks for other plugins", () => {
       assert.deepEqual(got.sent, [], deniedBy)
       assert.equal(got.status, 429, deniedBy)
       assert.match(got.text, /Nothing was sent: paid credit is off/, deniedBy)
+    }
+  })
+
+  it("tries each other account when the first one's login is dead", async () => {
+    const state: State = {
+      ...plain,
+      a: "spent5",
+      b: "fine",
+      c: "nearly",
+      expired: "b",
+    }
+    assert.deepEqual((await sendIn(state)).sent, ["acct-c"])
+  })
+
+  it("does not renew a spent account through the CLI for a session that declined", async () => {
+    const state: State = {
+      ...plain,
+      a: "spent5",
+      expired: "both",
+      deniedBy: "session",
+      // No per-session binding: the request takes the active account.
+      shared: true,
+    }
+    const paid = await sendIn({ ...state, deniedBy: "nobody" })
+    assert.equal(paid.cliRuns > 0, true)
+    assert.equal((await sendIn(state)).cliRuns, 0)
+  })
+
+  it("stamps a reading on arrival, however long a response hook takes", async () => {
+    const g = globalThis as unknown as { __claudeAccountsHooks?: unknown }
+    const clock = Date.now
+    // Ten minutes pass in the hook, which hands back a copy of the response.
+    g.__claudeAccountsHooks = {
+      before: [],
+      response: [
+        async (res: Response) => {
+          const later = Date.now
+          Date.now = () => later() + 600_000
+          return new Response(res.body, res)
+        },
+      ],
+    }
+    try {
+      const { cache } = await sendIn(
+        { ...plain, a: "fine", b: "fine" },
+        () =>
+          new Response("{}", {
+            headers: { "anthropic-ratelimit-unified-5h-utilization": "0.3" },
+          }),
+      )
+      const late = cache["acct-a"]!.observedAt - clock() / 1000
+      assert.equal(late < 300, true, String(late))
+    } finally {
+      delete g.__claudeAccountsHooks
+      Date.now = clock
     }
   })
 })

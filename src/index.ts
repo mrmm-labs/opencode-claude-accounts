@@ -23,6 +23,7 @@ import {
   clearSpentSince,
   noteSuccess,
   parseQuotaHeaders,
+  keepArrival,
   quotaForAccount,
   quotaEntry,
   readQuotaCache,
@@ -98,6 +99,7 @@ import {
   sessionAttrs as spanSessionAttrs,
   newSpanId,
   SessionTracer,
+  spanError,
   toolCallAttrs,
 } from "./otel.ts"
 import {
@@ -170,6 +172,7 @@ export type {
   ResponseHook,
 } from "./hooks.ts"
 import { isPrefillError, stripTrailingAssistant } from "./prefill.ts"
+import { tokenFileConfigured, tokenFileError } from "./token-file.ts"
 export {
   stripToolPrefix,
   SYSTEM_IDENTITY,
@@ -259,6 +262,7 @@ export async function withSpentRetry(
     error: { type: "rate_limit_error", message: plan.message },
   })
   const headers = new Headers(res.headers)
+  keepArrival(res.headers, headers)
   headers.set("retry-after", String(plan.retryAfterS))
   headers.set("x-should-retry", "true")
   headers.set("content-type", "application/json")
@@ -518,7 +522,9 @@ const plugin: PluginWithOptions = async (
       syncAuthJson(initialCreds)
     } else {
       console.warn(
-        "opencode-claude-auth: Claude credentials are expired and could not be refreshed. Run `claude` to re-authenticate.",
+        tokenFileConfigured()
+          ? `opencode-claude-auth: ${tokenFileError()}`
+          : "opencode-claude-auth: Claude credentials are expired and could not be refreshed. Run `claude` to re-authenticate.",
       )
     }
 
@@ -692,7 +698,9 @@ const plugin: PluginWithOptions = async (
           if (!proactiveRefreshWarned) {
             proactiveRefreshWarned = true
             console.warn(
-              `opencode-claude-auth: Proactive token refresh failed for ${account?.label ?? account?.source ?? "the active account"}. Run \`claude\` to re-authenticate.`,
+              tokenFileConfigured()
+                ? `opencode-claude-auth: ${tokenFileError()}`
+                : `opencode-claude-auth: Proactive token refresh failed for ${account?.label ?? account?.source ?? "the active account"}. Run \`claude\` to re-authenticate.`,
             )
           }
         }
@@ -869,7 +877,9 @@ const plugin: PluginWithOptions = async (
         ...(call.parentId ? { parentId: call.parentId } : {}),
         start,
         end: Date.now(),
-        ...(failed ? { error: String(failed).slice(0, 120) } : {}),
+        ...(failed
+          ? { error: spanError(failed, getConfig().otel.errorText) }
+          : {}),
         attrs: {
           ...sessionAttrs(input.sessionID),
           ...toolCallAttrs({
@@ -949,7 +959,8 @@ const plugin: PluginWithOptions = async (
       async loader(getAuth, provider) {
         const auth = await getAuth()
         log("auth_loader_called", { authType: auth.type })
-        if (auth.type !== "oauth") {
+        // A mounted token also wins over an API key stored in OpenCode.
+        if (auth.type !== "oauth" && !tokenFileConfigured()) {
           log("auth_loader_skipped", {
             authType: auth.type,
             reason: "auth type is not oauth",
@@ -992,7 +1003,8 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            let latest = sessionCreds ?? getCachedCredentials()
+            let latest =
+              sessionCreds ?? getCachedCredentials(replacementView(ocSessionId))
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -1053,7 +1065,9 @@ const plugin: PluginWithOptions = async (
               if (waitingForReset(replacementView(ocSessionId))) return refuse()
               log("fetch_no_credentials", { modelId: "unknown" })
               throw new Error(
-                "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
+                tokenFileConfigured()
+                  ? tokenFileError()
+                  : "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
               )
             }
 
@@ -1061,12 +1075,19 @@ const plugin: PluginWithOptions = async (
             // allowance left, or send nothing.
             const view = replacementView(ocSessionId)
             if (wouldCharge(servingSource, view)) {
-              const next = replacementFor(spentSources(), view)
-              const account = listAccounts().find((a) => a.source === next)
-              const creds = account && refreshIfNeeded(account, 60_000, null)
-              if (!creds || creds.expiresAt <= Date.now()) return refuse()
+              // Each account is tried once, until one has a working login.
+              const tried = spentSources()
+              let next: string | null
+              let creds: ClaudeCredentials | null = null
+              while (!creds && (next = replacementFor(tried, view))) {
+                tried.add(next)
+                const account = listAccounts().find((a) => a.source === next)
+                const got = account && refreshIfNeeded(account, 60_000, null)
+                if (got && got.expiresAt > Date.now()) creds = got
+              }
+              if (!creds) return refuse()
               latest = creds
-              servingSource = next
+              servingSource = next!
               steps.push("no-credit")
             }
 
@@ -1247,12 +1268,27 @@ const plugin: PluginWithOptions = async (
                   "quick_task refused: the serving account has no included allowance left, and quick_task does not spend paid credit",
                 )
             }
+            // A mounted token is added on the way out, on copies of the headers,
+            // so no hook can read or replace it.
+            const mounted = tokenFileConfigured()
+            let authorization = ""
+            const wire = (outgoing: Headers): Headers => {
+              if (!mounted) return outgoing
+              const copy = new Headers(outgoing)
+              copy.set("authorization", authorization)
+              copy.delete("x-api-key")
+              return copy
+            }
             const send = async (
               sendBody: BodyInit | null | undefined,
               sendHeaders: Headers,
             ): Promise<Response> => {
               assertFree()
               let out = sendBody
+              if (mounted) {
+                authorization = sendHeaders.get("authorization") ?? ""
+                sendHeaders.delete("authorization")
+              }
               if (hookable && typeof sendBody === "string") {
                 out = await runBefore(
                   sendBody,
@@ -1271,7 +1307,7 @@ const plugin: PluginWithOptions = async (
             ): Promise<Response> =>
               fetchWithRetry(
                 requestUrl,
-                { ...requestInit, body: sendBody, headers: sendHeaders },
+                { ...requestInit, body: sendBody, headers: wire(sendHeaders) },
                 undefined,
                 async (url, attempt) => {
                   const charges = () =>
@@ -1498,7 +1534,9 @@ const plugin: PluginWithOptions = async (
             if (response.status === 429) {
               const refusedSource = servingSource
               const rotated = noteRejection(refusedSource, response.headers)
-              const rotatedCreds = rotated ? getCachedCredentials() : null
+              const rotatedCreds = rotated
+                ? getCachedCredentials(replacementView(ocSessionId))
+                : null
               const owner =
                 rotatedCreds &&
                 credentialOwner(rotatedCreds, rotated?.source ?? servingSource)
@@ -1576,9 +1614,29 @@ const plugin: PluginWithOptions = async (
                 hookStats,
               )
               if (hooked !== response) {
+                keepArrival(response.headers, hooked.headers)
                 response = hooked
                 preserveResponseUnchanged = false
               }
+            }
+
+            // Say what to do about a refused mounted token: nothing renews it.
+            if (mounted && response.status === 401) {
+              const headers = new Headers(response.headers)
+              headers.set("content-type", "application/json")
+              headers.delete("content-length")
+              headers.delete("content-encoding")
+              response = new Response(
+                JSON.stringify({
+                  type: "error",
+                  error: {
+                    type: "authentication_error",
+                    message: tokenFileError(),
+                  },
+                }),
+                { status: 401, headers },
+              )
+              preserveResponseUnchanged = false
             }
 
             if (response.status !== 429) clearSpentSince()
@@ -1841,218 +1899,227 @@ const plugin: PluginWithOptions = async (
         ownFetch = loaded.fetch
         return loaded
       },
-      methods: [
-        {
-          type: "oauth",
-          label: "Switch Claude Code account",
+      // OpenCode stores what a connect dialog returns.
+      methods: tokenFileConfigured()
+        ? []
+        : [
+            {
+              type: "oauth",
+              label: "Switch Claude Code account",
 
-          get prompts() {
-            const currentAccounts = refreshAccountsList()
-            const currentSource =
-              loadPersistedAccountSource() ?? defaultAccountSource
-            // Count what can actually serve. Five entries of which four are
-            // logged out is not a choice worth presenting.
-            if (
-              currentAccounts.filter((a) => credentialState(a) !== "unusable")
-                .length <= 1
-            ) {
-              return []
-            }
-            // Read once per open, not once per row.
-            const quotaCache = readQuotaCache()
-            // Values shown come from the cache; this refreshes it for the next
-            // open. The getter cannot await, so it cannot show its own result.
-            topUpQuota("switcher-open")
-
-            // An account holding no usable credentials is not a choice — it is
-            // an entry for a config directory nobody logs into. Offering it
-            // invites selecting an account that cannot answer, which is exactly
-            // how the default ~/.claude entry ended up looking like the active
-            // account. Kept if nothing else is usable, because an empty
-            // switcher would be worse than a hopeless one.
-            const usableAccounts = currentAccounts.filter(
-              (a) => credentialState(a) !== "unusable",
-            )
-            const selectableAccounts =
-              usableAccounts.length > 0 ? usableAccounts : currentAccounts
-            if (usableAccounts.length !== currentAccounts.length) {
-              log("switcher_hid_unusable", {
-                hidden: currentAccounts
-                  .filter((a) => credentialState(a) === "unusable")
-                  .map((a) => a.source),
-              })
-            }
-
-            const cfgNow = getConfig()
-
-            // Presets and Auto are offered here again. Every choice in this
-            // switcher ends in authorize(), after which OpenCode disposes the
-            // instance — but that is true of picking a plain account too, so
-            // withholding the load-balancing rows removed the only discoverable
-            // way to reach them without buying any safety. `pnpm lb <preset>`
-            // and claude_accounts_switch remain the non-disruptive route, and the
-            // prompt says so.
-            const presetRows = Object.entries(cfgNow.presets).map(
-              ([name, preset]) => {
-                const value = `${PRESET_PREFIX}${name}`
-                const count = preset.pools
-                  ? preset.pools.reduce((n, p) => n + p.accounts.length, 0)
-                  : (preset.accounts?.length ?? 0)
-                const row: { label: string; value: string; hint?: string } = {
-                  label: `LB · ${(preset.label ?? name).replace(/^LB\s+/i, "")} — ${preset.strategy ?? cfgNow.strategy} over ${count}`,
-                  value,
+              get prompts() {
+                const currentAccounts = refreshAccountsList()
+                const currentSource =
+                  loadPersistedAccountSource() ?? defaultAccountSource
+                // Count what can actually serve. Five entries of which four are
+                // logged out is not a choice worth presenting.
+                if (
+                  currentAccounts.filter(
+                    (a) => credentialState(a) !== "unusable",
+                  ).length <= 1
+                ) {
+                  return []
                 }
-                if (currentSource === value) row.hint = "active"
-                return row
-              },
-            )
+                // Read once per open, not once per row.
+                const quotaCache = readQuotaCache()
+                // Values shown come from the cache; this refreshes it for the next
+                // open. The getter cannot await, so it cannot show its own result.
+                topUpQuota("switcher-open")
 
-            const autoRow: { label: string; value: string; hint?: string } = {
-              label: `LB · Auto — balance across all accounts (${cfgNow.strategy})`,
-              value: AUTO_SOURCE,
-            }
-            if (currentSource === AUTO_SOURCE) autoRow.hint = "active"
+                // An account holding no usable credentials is not a choice — it is
+                // an entry for a config directory nobody logs into. Offering it
+                // invites selecting an account that cannot answer, which is exactly
+                // how the default ~/.claude entry ended up looking like the active
+                // account. Kept if nothing else is usable, because an empty
+                // switcher would be worse than a hopeless one.
+                const usableAccounts = currentAccounts.filter(
+                  (a) => credentialState(a) !== "unusable",
+                )
+                const selectableAccounts =
+                  usableAccounts.length > 0 ? usableAccounts : currentAccounts
+                if (usableAccounts.length !== currentAccounts.length) {
+                  log("switcher_hid_unusable", {
+                    hidden: currentAccounts
+                      .filter((a) => credentialState(a) === "unusable")
+                      .map((a) => a.source),
+                  })
+                }
 
-            return [
-              {
-                type: "select" as const,
-                key: "account",
-                message:
-                  "Select a Claude Code account (restarts the session — use `pnpm lb` or claude_accounts_switch to switch without one):",
-                // `hint` must be a string when present. Passing undefined fails
-                // OpenCode's schema validation for the whole request --
-                // /provider/auth answers 500, the TUI falls back to its built-in
-                // "API key" prompt, and every account becomes unreachable. Omit
-                // the key instead of setting it to undefined.
-                options: [
-                  ...presetRows,
-                  autoRow,
-                  ...selectableAccounts.map((a) => {
-                    const option: {
-                      label: string
-                      value: string
-                      hint?: string
-                    } = {
-                      label: prefixWithQuota(a.label, a.source, quotaCache),
-                      value: a.source,
-                    }
-                    if (a.source === currentSource) option.hint = "active"
-                    return option
-                  }),
-                ],
-              },
-            ]
-          },
+                const cfgNow = getConfig()
 
-          async authorize(inputs) {
-            const latestAccounts = refreshAccountsList()
-            log("authorize_called", {
-              requested: inputs?.account ?? null,
-              accountCount: latestAccounts.length,
-            })
+                // Presets and Auto are offered here again. Every choice in this
+                // switcher ends in authorize(), after which OpenCode disposes the
+                // instance — but that is true of picking a plain account too, so
+                // withholding the load-balancing rows removed the only discoverable
+                // way to reach them without buying any safety. `pnpm lb <preset>`
+                // and claude_accounts_switch remain the non-disruptive route, and the
+                // prompt says so.
+                const presetRows = Object.entries(cfgNow.presets).map(
+                  ([name, preset]) => {
+                    const value = `${PRESET_PREFIX}${name}`
+                    const count = preset.pools
+                      ? preset.pools.reduce((n, p) => n + p.accounts.length, 0)
+                      : (preset.accounts?.length ?? 0)
+                    const row: { label: string; value: string; hint?: string } =
+                      {
+                        label: `LB · ${(preset.label ?? name).replace(/^LB\s+/i, "")} — ${preset.strategy ?? cfgNow.strategy} over ${count}`,
+                        value,
+                      }
+                    if (currentSource === value) row.hint = "active"
+                    return row
+                  },
+                )
 
-            // A preset and Auto differ only in which accounts are eligible, so
-            // they share one path: persist the choice, let the strategy pick now.
-            const chosenPreset = inputs?.account?.startsWith(PRESET_PREFIX)
-              ? inputs.account.slice(PRESET_PREFIX.length)
-              : null
-
-            if (inputs?.account === AUTO_SOURCE || chosenPreset) {
-              saveAccountSource(inputs!.account!)
-              if (!getActiveAccount() && latestAccounts[0]) {
-                setActiveAccountSource(latestAccounts[0].source)
-              }
-              // Deliberately NOT rotating here. Rotating mid-authorize changed
-              // the account between the request and the response, so the tokens
-              // handed back were a different account's than the flow began with,
-              // and it put a second writer on auth.json in the same millisecond
-              // OpenCode was reading it. The selection is persisted above; the
-              // strategy applies on the next request, per session, as designed.
-
-              const active =
-                getActiveAccount() ?? latestAccounts[0] ?? accounts[0]
-              const creds = getCachedCredentials() ?? active.credentials
-              syncAuthJson(creds)
-
-              const cfgNow = getConfig()
-              const what = chosenPreset
-                ? `Preset "${cfgNow.presets[chosenPreset]?.label ?? chosenPreset}"`
-                : `Balancing across ${latestAccounts.length} accounts`
-              const how = chosenPreset
-                ? (cfgNow.presets[chosenPreset]?.strategy ?? cfgNow.strategy)
-                : cfgNow.strategy
-
-              log("authorize_returning", {
-                mode: chosenPreset ? "preset" : "auto",
-                preset: chosenPreset,
-                active: active.source,
-                hasAccess: !!creds.accessToken,
-                expiresAt: creds.expiresAt ?? null,
-              })
-
-              return {
-                url: "",
-                instructions: `${what} (${how}) — currently ${active.label}.`,
-                method: "auto",
-                async callback() {
-                  return {
-                    type: "success",
-                    provider: "anthropic",
-                    access: creds.accessToken,
-                    refresh: creds.refreshToken,
-                    expires: creds.expiresAt,
+                const autoRow: { label: string; value: string; hint?: string } =
+                  {
+                    label: `LB · Auto — balance across all accounts (${cfgNow.strategy})`,
+                    value: AUTO_SOURCE,
                   }
-                },
-              }
-            }
+                if (currentSource === AUTO_SOURCE) autoRow.hint = "active"
 
-            const source =
-              inputs?.account ?? latestAccounts[0]?.source ?? accounts[0].source
-            const chosen =
-              latestAccounts.find((a) => a.source === source) ??
-              accounts.find((a) => a.source === source) ??
-              latestAccounts[0] ??
-              accounts[0]
+                return [
+                  {
+                    type: "select" as const,
+                    key: "account",
+                    message:
+                      "Select a Claude Code account (restarts the session — use `pnpm lb` or claude_accounts_switch to switch without one):",
+                    // `hint` must be a string when present. Passing undefined fails
+                    // OpenCode's schema validation for the whole request --
+                    // /provider/auth answers 500, the TUI falls back to its built-in
+                    // "API key" prompt, and every account becomes unreachable. Omit
+                    // the key instead of setting it to undefined.
+                    options: [
+                      ...presetRows,
+                      autoRow,
+                      ...selectableAccounts.map((a) => {
+                        const option: {
+                          label: string
+                          value: string
+                          hint?: string
+                        } = {
+                          label: prefixWithQuota(a.label, a.source, quotaCache),
+                          value: a.source,
+                        }
+                        if (a.source === currentSource) option.hint = "active"
+                        return option
+                      }),
+                    ],
+                  },
+                ]
+              },
 
-            setActiveAccountSource(chosen.source)
-            const creds = getCachedCredentials() ?? chosen.credentials
+              async authorize(inputs) {
+                const latestAccounts = refreshAccountsList()
+                log("authorize_called", {
+                  requested: inputs?.account ?? null,
+                  accountCount: latestAccounts.length,
+                })
 
-            syncAuthJson(creds)
+                // A preset and Auto differ only in which accounts are eligible, so
+                // they share one path: persist the choice, let the strategy pick now.
+                const chosenPreset = inputs?.account?.startsWith(PRESET_PREFIX)
+                  ? inputs.account.slice(PRESET_PREFIX.length)
+                  : null
 
-            // Only an explicit choice becomes a pin. authorize() also runs with
-            // no inputs — a first run, or any flow that re-enters provider auth
-            // — and persisting the fallback account there records a pin nobody
-            // asked for. With pinBlocksRotation on, that silently freezes the
-            // balancer: observed as a run that sat on a rate-limited account
-            // logging rotate_blocked_by_pin because it was not allowed to move.
-            if (inputs?.account) {
-              saveAccountSource(chosen.source)
-            } else {
-              log("authorize_implicit_no_pin", { source: chosen.source })
-            }
+                if (inputs?.account === AUTO_SOURCE || chosenPreset) {
+                  saveAccountSource(inputs!.account!)
+                  if (!getActiveAccount() && latestAccounts[0]) {
+                    setActiveAccountSource(latestAccounts[0].source)
+                  }
+                  // Deliberately NOT rotating here. Rotating mid-authorize changed
+                  // the account between the request and the response, so the tokens
+                  // handed back were a different account's than the flow began with,
+                  // and it put a second writer on auth.json in the same millisecond
+                  // OpenCode was reading it. The selection is persisted above; the
+                  // strategy applies on the next request, per session, as designed.
 
-            const sourceDescription =
-              chosen.source === "file"
-                ? `credentials file (${chosen.configDir ?? "~/.claude"}/.credentials.json)`
-                : `macOS Keychain (${chosen.source})`
+                  const active =
+                    getActiveAccount() ?? latestAccounts[0] ?? accounts[0]
+                  const creds = getCachedCredentials() ?? active.credentials
+                  syncAuthJson(creds)
 
-            return {
-              url: "",
-              instructions: `Using ${chosen.label} — credentials loaded from ${sourceDescription}.`,
-              method: "auto",
-              async callback() {
+                  const cfgNow = getConfig()
+                  const what = chosenPreset
+                    ? `Preset "${cfgNow.presets[chosenPreset]?.label ?? chosenPreset}"`
+                    : `Balancing across ${latestAccounts.length} accounts`
+                  const how = chosenPreset
+                    ? (cfgNow.presets[chosenPreset]?.strategy ??
+                      cfgNow.strategy)
+                    : cfgNow.strategy
+
+                  log("authorize_returning", {
+                    mode: chosenPreset ? "preset" : "auto",
+                    preset: chosenPreset,
+                    active: active.source,
+                    hasAccess: !!creds.accessToken,
+                    expiresAt: creds.expiresAt ?? null,
+                  })
+
+                  return {
+                    url: "",
+                    instructions: `${what} (${how}) — currently ${active.label}.`,
+                    method: "auto",
+                    async callback() {
+                      return {
+                        type: "success",
+                        provider: "anthropic",
+                        access: creds.accessToken,
+                        refresh: creds.refreshToken,
+                        expires: creds.expiresAt,
+                      }
+                    },
+                  }
+                }
+
+                const source =
+                  inputs?.account ??
+                  latestAccounts[0]?.source ??
+                  accounts[0].source
+                const chosen =
+                  latestAccounts.find((a) => a.source === source) ??
+                  accounts.find((a) => a.source === source) ??
+                  latestAccounts[0] ??
+                  accounts[0]
+
+                setActiveAccountSource(chosen.source)
+                const creds = getCachedCredentials() ?? chosen.credentials
+
+                syncAuthJson(creds)
+
+                // Only an explicit choice becomes a pin. authorize() also runs with
+                // no inputs — a first run, or any flow that re-enters provider auth
+                // — and persisting the fallback account there records a pin nobody
+                // asked for. With pinBlocksRotation on, that silently freezes the
+                // balancer: observed as a run that sat on a rate-limited account
+                // logging rotate_blocked_by_pin because it was not allowed to move.
+                if (inputs?.account) {
+                  saveAccountSource(chosen.source)
+                } else {
+                  log("authorize_implicit_no_pin", { source: chosen.source })
+                }
+
+                const sourceDescription =
+                  chosen.source === "file"
+                    ? `credentials file (${chosen.configDir ?? "~/.claude"}/.credentials.json)`
+                    : `macOS Keychain (${chosen.source})`
+
                 return {
-                  type: "success",
-                  provider: "anthropic",
-                  access: creds.accessToken,
-                  refresh: creds.refreshToken,
-                  expires: creds.expiresAt,
+                  url: "",
+                  instructions: `Using ${chosen.label} — credentials loaded from ${sourceDescription}.`,
+                  method: "auto",
+                  async callback() {
+                    return {
+                      type: "success",
+                      provider: "anthropic",
+                      access: creds.accessToken,
+                      refresh: creds.refreshToken,
+                      expires: creds.expiresAt,
+                    }
+                  },
                 }
               },
-            }
-          },
-        },
-      ],
+            },
+          ],
     },
   }
 }

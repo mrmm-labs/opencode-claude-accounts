@@ -113,7 +113,12 @@ export function execFileSync(file, args) {
     "utf8",
   )
 
-  for (const file of ["keychain-timeouts.ts", "refresh-lock.ts", "paths.ts"]) {
+  for (const file of [
+    "keychain-timeouts.ts",
+    "refresh-lock.ts",
+    "paths.ts",
+    "token-file.ts",
+  ]) {
     await writeFile(
       join(tempDir, file),
       await readFile(new URL(`./${file}`, import.meta.url), "utf8"),
