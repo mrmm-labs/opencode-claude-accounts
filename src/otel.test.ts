@@ -290,8 +290,9 @@ describe("otel.serviceName", () => {
 })
 
 describe("otel.errorText", () => {
-  it("keeps the first 120 characters by default", () => {
-    assert.equal(spanError("x".repeat(200), undefined), "x".repeat(120))
+  it("sends no error text unless asked for", () => {
+    assert.equal(spanError("cat /srv/MARKER failed", undefined), "error")
+    assert.equal(spanError("x".repeat(200), true), "x".repeat(120))
     assert.equal(spanError("boom", true), "boom")
   })
 

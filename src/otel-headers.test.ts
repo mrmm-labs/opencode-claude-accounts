@@ -129,3 +129,43 @@ describe("otel.headersFile", () => {
     assert.ok(!text.includes(SECRET))
   })
 })
+
+describe("spooled batches", () => {
+  const queued = JSON.stringify({
+    resourceSpans: [
+      {
+        scopeSpans: [
+          {
+            spans: [{ name: "t", status: { code: 2, message: "cat /secret" } }],
+          },
+        ],
+      },
+    ],
+  })
+  for (const [errorText, message] of [
+    [undefined, undefined],
+    [true, "cat /secret"],
+  ] as const)
+    it(`replays old error text only when errorText is true (${errorText})`, async () => {
+      const spool = new Spool(
+        join(mkdtempSync(join(tmpdir(), "otel-replay-")), "spool.jsonl"),
+      )
+      spool.append(queued)
+      const posted: string[] = []
+      const ex = new Exporter(
+        () => ({ endpoint: "http://otel.example.com", errorText }),
+        async (_url: string, init: RequestInit) => {
+          posted.push(String(init.body))
+          return { status: 200 }
+        },
+        60_000,
+        spool,
+      )
+      ex.add({ name: "x", start: 0, end: 1, attrs: {} })
+      await ex.flush()
+      const status = JSON.parse(posted[0]!).resourceSpans[0].scopeSpans[0]
+        .spans[0].status
+      assert.equal(status.message, message)
+      assert.equal(status.code, 2)
+    })
+})

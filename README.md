@@ -1417,10 +1417,10 @@ call.
 
 Every span has `session.id`, `opencode.agent` and `opencode.session.parent`. The
 session title is derived from the first prompt, so it is left out unless
-`otel.includeSessionTitle` is `true`. A failed tool call sends the first 120
-characters of its error, which can quote a command or a path; `otel.errorText: false`
-sends only its kind (`timeout`, `refused`, `aborted`, `not_found`, `exit <code>` or
-`error`). `otel.serviceName` replaces `opencode` in every service name and goes in front
+`otel.includeSessionTitle` is `true`. A failed tool call sends only the
+kind of its error (`timeout`, `refused`, `aborted`, `not_found`, `exit <code>` or
+`error`). `otel.errorText: true` sends the first 120 characters of the error instead,
+which can quote a command or a path. `otel.serviceName` replaces `opencode` in every service name and goes in front
 of `mcp/<server>` and `anthropic`, so two installs on one collector can be told apart.
 Spans never carry tool arguments, tool output or
 message text, which can hold secrets. Calls an agent makes from inside a code
