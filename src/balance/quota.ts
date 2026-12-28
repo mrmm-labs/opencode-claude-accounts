@@ -220,6 +220,24 @@ export function formatDuration(seconds: number): string {
 const turnedOver = (w: QuotaWindow | undefined, now: number): boolean =>
   w?.resetsAt !== undefined && w.resetsAt > 0 && w.resetsAt <= now
 
+/** How long a full window that names no reset time is believed. */
+const UNDATED_SPENT_S = 15 * 60
+
+/** The included allowance is gone, so anything served now is paid credit. */
+export function includedSpent(
+  q: AccountQuota | undefined,
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return [q?.fiveHour, q?.sevenDay].some(
+    (w) =>
+      !!w &&
+      (w.resetsAt === undefined
+        ? now - q!.observedAt < UNDATED_SPENT_S
+        : w.resetsAt > now) &&
+      (w.utilization >= 1 || w.status === "rejected"),
+  )
+}
+
 /** True when either window of this reading has already reset. */
 export function hasPassedReset(
   q: AccountQuota,
@@ -429,7 +447,18 @@ export function quotaForAccount(
   const q = quotaEntry(cache, source)
   // Never aged out: an expired login must show as one, not as nothing.
   if (q?.loginExpired) return q
+  // Nor is a spent window before its reset: it is still spent, however old.
+  if (includedSpent(q, now)) return q
   if (!q || typeof q.observedAt !== "number") return undefined
+  // A full window that names no reset is soon out of date, and must not keep
+  // the account blocked.
+  if (
+    now - q.observedAt >= UNDATED_SPENT_S &&
+    [q.fiveHour, q.sevenDay].some(
+      (w) => w && w.resetsAt === undefined && w.utilization >= 1,
+    )
+  )
+    return undefined
   if (now - q.observedAt > maxAgeSeconds) return undefined
   return q
 }

@@ -11,6 +11,10 @@ import {
   formatQuotaPrefix,
   maybeRotate,
   standInAllowed,
+  replacementFor,
+  spentSources,
+  wouldCharge,
+  includedSpent,
   balancerAllows,
   selectionRecovery,
   noteRejection,
@@ -266,6 +270,9 @@ export async function withSpentRetry(
     ...(upstream !== undefined ? { upstream } : {}),
   }
 }
+
+const NO_CREDIT =
+  "Nothing was sent: paid credit is off and no allowed account has allowance left."
 
 // Server-side context editing is disabled for the rest of the process once the
 // API rejects it, so a run on a model or account that lacks the beta recovers
@@ -966,7 +973,7 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            const latest = sessionCreds ?? getCachedCredentials()
+            let latest = sessionCreds ?? getCachedCredentials()
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -1011,6 +1018,28 @@ const plugin: PluginWithOptions = async (
               throw new Error(
                 "No allowed Claude account can serve this request: the selected one is expired and could not be renewed, and no other is within the current selection, credit and reserve limits. Run `claude` to log it in again.",
               )
+            }
+
+            // Paid credit off is a hard stop: move to an allowed account with
+            // allowance left, or send nothing.
+            const view = replacementView(ocSessionId)
+            if (wouldCharge(servingSource, view)) {
+              const next = replacementFor(spentSources(), view)
+              const account = listAccounts().find((a) => a.source === next)
+              const creds = account && refreshIfNeeded(account, 60_000, null)
+              if (!creds || creds.expiresAt <= Date.now()) {
+                log("fetch_refused_no_credit", { source: servingSource })
+                lookForNewLogin()
+                const plan = spentRetryNow()
+                const refused = await withSpentRetry(
+                  new Response(null, { status: 429 }),
+                  { ...plan, message: `${NO_CREDIT} ${plan.message}` },
+                )
+                return refused.response
+              }
+              latest = creds
+              servingSource = next
+              steps.push("no-credit")
             }
 
             const requestInit = init ?? {}
@@ -1186,11 +1215,25 @@ const plugin: PluginWithOptions = async (
                 )
               }
               lastSent = { body: out, headers: sendHeaders }
-              return fetchWithRetry(requestUrl, {
+              return sendAllowed(out, sendHeaders)
+            }
+            // Retries and hook resends come through here too.
+            const sendAllowed = async (
+              sendBody: BodyInit | null | undefined,
+              sendHeaders: Headers,
+            ): Promise<Response> => {
+              if (wouldCharge(servingSource, replacementView(ocSessionId)))
+                throw new Error(`${NO_CREDIT} ${spentRetryNow().message}`)
+              const res = await fetchWithRetry(requestUrl, {
                 ...requestInit,
-                body: out,
+                body: sendBody,
                 headers: sendHeaders,
               })
+              // A retry must see that this answer used the last of the allowance.
+              const quota = parseQuotaHeaders(res.headers)
+              if (servingSource && includedSpent(quota))
+                writeQuotaForAccount(servingSource, quota!)
+              return res
             }
 
             // Every retry keeps this request's account. The active one may be
@@ -1475,12 +1518,7 @@ const plugin: PluginWithOptions = async (
               const hooked = await runResponse(
                 response,
                 { ...hookCtx, ...lastSent },
-                (resendBody, resendHeaders) =>
-                  fetchWithRetry(requestUrl, {
-                    ...requestInit,
-                    body: resendBody,
-                    headers: resendHeaders,
-                  }),
+                sendAllowed,
                 hookStats,
               )
               if (hooked !== response) {

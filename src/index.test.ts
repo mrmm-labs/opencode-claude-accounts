@@ -3257,4 +3257,242 @@ describe("hooks for other plugins", () => {
       },
     )
   })
+
+  // Paid credit off is a hard stop, whatever state the accounts are in.
+  type Reading =
+    | "none"
+    | "fine"
+    | "over"
+    | "spent5"
+    | "spent7"
+    | "rejected"
+    | "reset"
+    | "undated"
+  const READINGS: Reading[] = ["none", "fine", "over", "spent5", "spent7", "rejected", "reset", "undated"] // prettier-ignore
+  const CURRENT_SPENT = new Set<Reading>(["spent5", "spent7", "rejected"])
+  const reading = (kind: Reading, now: number) => {
+    const five = (utilization: number, resetsAt?: number) => ({
+      observedAt: now,
+      fiveHour: { utilization, ...(resetsAt ? { resetsAt } : {}) },
+    })
+    if (kind === "fine") return five(0.2, now + 3600)
+    if (kind === "over") return five(0.97, now + 3600)
+    if (kind === "spent5") return five(1, now + 3 * 3600)
+    // Old, but its week has not turned over.
+    if (kind === "spent7")
+      return {
+        observedAt: now - 20 * 3600,
+        sevenDay: { utilization: 1, resetsAt: now + 3 * 86400 },
+      }
+    if (kind === "rejected")
+      return {
+        observedAt: now,
+        fiveHour: {
+          utilization: 0.9,
+          resetsAt: now + 3600,
+          status: "rejected",
+        },
+      }
+    if (kind === "reset")
+      return { ...five(1, now - 60), observedAt: now - 3600 }
+    if (kind === "undated") return { ...five(1), observedAt: now - 3600 }
+    return undefined
+  }
+
+  type State = {
+    a: Reading
+    b: Reading
+    expired: "no" | "a" | "b"
+    mode: "plain" | "preset" | "door" | "reserved"
+    pin: null | "acct-a" | "acct-b"
+    deniedBy: "config" | "session"
+  }
+
+  async function sendIn(
+    state: State,
+    answer: () => Response = () => new Response("{}"),
+  ) {
+    const originalHome = process.env.HOME
+    const originalFetch = globalThis.fetch
+    const originalSetTimeout = globalThis.setTimeout
+    const tempHome = await mkdtemp(join(tmpdir(), "claude-nocredit-"))
+    process.env.HOME = tempHome
+    globalThis.setTimeout = (() => ({
+      unref() {},
+    })) as unknown as typeof setTimeout
+    try {
+      const now = Math.floor(Date.now() / 1000)
+      const file = join(tempHome, ".config/opencode/claude-auth.jsonc")
+      const data = join(tempHome, ".local/share/opencode/claude-auth")
+      await mkdir(dirname(file), { recursive: true })
+      await mkdir(data, { recursive: true })
+      await writeFile(
+        file,
+        JSON.stringify({
+          quotaProbe: false,
+          ...(state.deniedBy === "config" ? { useCredits: false } : {}),
+          ...(state.mode === "preset"
+            ? { preset: "p", presets: { p: { accounts: ["acct-b"] } } }
+            : {}),
+          ...(state.mode === "door"
+            ? { door: { accounts: { "acct-b": {} } } }
+            : {}),
+          ...(state.mode === "reserved"
+            ? { accountIds: { "acct-b": { maxUsage: 0.1 } } }
+            : {}),
+        }),
+      )
+      if (state.deniedBy === "session")
+        await writeFile(
+          join(data, "credit-denials.json"),
+          JSON.stringify({ s: Date.now() }),
+        )
+      await writeFile(
+        join(data, "quota.json"),
+        JSON.stringify({
+          "acct-a": reading(state.a, now),
+          "acct-b": reading(state.b, now),
+        }),
+      )
+      if (state.pin) await writeFile(join(data, "selection.txt"), state.pin)
+      const dead = Date.now() - 60_000
+      const alive = Date.now() + 8 * 60 * 60_000
+      const { helpersModule } = await loadHelpersWithMultiAccountKeychain({
+        aExpiresAt: state.expired === "a" ? dead : alive,
+        bExpiresAt: state.expired === "b" ? dead : alive,
+        bRefreshResult: "fail",
+      })
+      const mod = helpersModule as unknown as {
+        default: (i: never) => Promise<unknown>
+      }
+      const sent: string[] = []
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        const token = new Headers(init?.headers).get("authorization")!
+        sent.push(token.replace("Bearer token-", "acct-"))
+        return answer()
+      }) as typeof fetch
+      const plugin = await mod.default({} as never)
+      const typed = plugin as { auth?: { loader?: TestAuthLoader } }
+      const authConfig = await typed.auth!.loader!(
+        async () => ({
+          type: "oauth",
+          refresh: "refresh",
+          access: "access",
+          expires: Date.now() + 60_000,
+        }),
+        { models: {} },
+      )
+      sent.length = 0
+      let status: number | undefined
+      let text = ""
+      try {
+        const res = await authConfig.fetch(
+          "https://api.anthropic.com/v1/messages",
+          {
+            method: "POST",
+            headers: { "x-claude-auth-session": "s" },
+            body: JSON.stringify({ model: "claude-opus-4-6", messages: [] }),
+          },
+        )
+        status = res.status
+        text = await res.text()
+      } catch (err) {
+        text = String(err)
+      }
+      return { sent, status, text }
+    } finally {
+      globalThis.fetch = originalFetch
+      globalThis.setTimeout = originalSetTimeout
+      if (typeof originalHome === "string") process.env.HOME = originalHome
+      else delete process.env.HOME
+    }
+  }
+
+  const plain: State = {
+    a: "spent5",
+    b: "spent7",
+    expired: "no",
+    mode: "plain",
+    pin: null,
+    deniedBy: "config",
+  }
+
+  it("sends nothing when every allowed account is spent, and says when one is back", async () => {
+    const got = await sendIn(plain)
+    assert.deepEqual(got.sent, [])
+    assert.equal(got.status, 429)
+    assert.match(got.text, /Nothing was sent: paid credit is off/)
+    assert.match(got.text, /Next back: .+ at \d\d:\d\d/)
+  })
+
+  it("serves an account again once its window has reset, or with no reading", async () => {
+    for (const a of ["reset", "none", "undated"] as const)
+      assert.deepEqual((await sendIn({ ...plain, a })).sent, ["acct-a"], a)
+  })
+
+  it("sends a pinned account even when spent", async () => {
+    const got = await sendIn({ ...plain, pin: "acct-a" })
+    assert.deepEqual(got.sent, ["acct-a"])
+  })
+
+  it("does not retry once an answer used the last of the allowance", async () => {
+    const got = await sendIn(
+      { ...plain, a: "fine" },
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message:
+                "This model does not support assistant message prefill. context_management",
+            },
+          }),
+          {
+            status: 401,
+            headers: {
+              "anthropic-ratelimit-unified-5h-utilization": "1",
+              "anthropic-ratelimit-unified-5h-reset": String(
+                Math.floor(Date.now() / 1000) + 3600,
+              ),
+            },
+          },
+        ),
+    )
+    assert.deepEqual(got.sent, ["acct-a"])
+  })
+
+  it("never sends an unpinned request on a spent account, for any account state", async () => {
+    let seed = 20261228
+    const pick = <T>(from: readonly T[]): T => {
+      seed = (seed * 48271) % 2147483647
+      return from[seed % from.length]!
+    }
+    const spentAs = new Set<string>()
+    for (let i = 0; i < 80; i++) {
+      const state: State = {
+        a: pick(READINGS),
+        b: pick(READINGS),
+        expired: pick(["no", "no", "a", "b"] as const),
+        mode: pick(["plain", "preset", "door", "reserved"] as const),
+        pin: pick([null, null, "acct-a", "acct-b"] as const),
+        deniedBy: pick(["config", "session"] as const),
+      }
+      const { sent } = await sendIn(state)
+      const at = `case ${i}: ${JSON.stringify(state)} sent ${sent.join()}`
+      for (const account of sent) {
+        const kind = account === "acct-a" ? state.a : state.b
+        const pinned = state.pin === account
+        assert.ok(pinned || !CURRENT_SPENT.has(kind), at)
+        if (pinned) spentAs.add(kind)
+      }
+      // Nobody stays blocked: two live accounts, no limits on who may serve.
+      const free = [state.a, state.b].some((k) => !CURRENT_SPENT.has(k))
+      if (
+        state.mode === "plain" &&
+        !state.pin &&
+        state.expired === "no" &&
+        free
+      )
+        assert.equal(sent.length, 1, at)
+    }
+  })
 })
