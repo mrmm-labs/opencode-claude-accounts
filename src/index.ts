@@ -23,6 +23,7 @@ import {
   clearSpentSince,
   noteSuccess,
   parseQuotaHeaders,
+  keepArrival,
   quotaForAccount,
   readQuotaCache,
   SESSION_HEADER,
@@ -256,6 +257,7 @@ export async function withSpentRetry(
     error: { type: "rate_limit_error", message: plan.message },
   })
   const headers = new Headers(res.headers)
+  keepArrival(res.headers, headers)
   headers.set("retry-after", String(plan.retryAfterS))
   headers.set("x-should-retry", "true")
   headers.set("content-type", "application/json")
@@ -974,7 +976,7 @@ const plugin: PluginWithOptions = async (
               }
             }
 
-            let latest = sessionCreds ?? getCachedCredentials()
+            let latest = sessionCreds ?? getCachedCredentials(replacementView(ocSessionId))
             // The path this request takes, recorded on its usage row.
             const steps: string[] = [sessionCreds ? "bound" : "active"]
 
@@ -1043,12 +1045,19 @@ const plugin: PluginWithOptions = async (
             // allowance left, or send nothing.
             const view = replacementView(ocSessionId)
             if (wouldCharge(servingSource, view)) {
-              const next = replacementFor(spentSources(), view)
-              const account = listAccounts().find((a) => a.source === next)
-              const creds = account && refreshIfNeeded(account, 60_000, null)
-              if (!creds || creds.expiresAt <= Date.now()) return refuse()
+              // Each account is tried once, until one has a working login.
+              const tried = spentSources()
+              let next: string | null
+              let creds: ClaudeCredentials | null = null
+              while (!creds && (next = replacementFor(tried, view))) {
+                tried.add(next)
+                const account = listAccounts().find((a) => a.source === next)
+                const got = account && refreshIfNeeded(account, 60_000, null)
+                if (got && got.expiresAt > Date.now()) creds = got
+              }
+              if (!creds) return refuse()
               latest = creds
-              servingSource = next
+              servingSource = next!
               steps.push("no-credit")
             }
 
@@ -1462,7 +1471,9 @@ const plugin: PluginWithOptions = async (
             if (response.status === 429) {
               const refusedSource = servingSource
               const rotated = noteRejection(refusedSource, response.headers)
-              const rotatedCreds = rotated ? getCachedCredentials() : null
+              const rotatedCreds = rotated
+                ? getCachedCredentials(replacementView(ocSessionId))
+                : null
               const owner =
                 rotatedCreds &&
                 credentialOwner(rotatedCreds, rotated?.source ?? servingSource)
@@ -1536,6 +1547,7 @@ const plugin: PluginWithOptions = async (
                 hookStats,
               )
               if (hooked !== response) {
+                keepArrival(response.headers, hooked.headers)
                 response = hooked
                 preserveResponseUnchanged = false
               }

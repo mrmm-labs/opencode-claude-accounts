@@ -949,7 +949,9 @@ export function invalidateCredentialCache(): void {
   }
 }
 
-export function getCachedCredentials(): ClaudeCredentials | null {
+export function getCachedCredentials(
+  view: ReplacementView = {},
+): ClaudeCredentials | null {
   const account = getActiveAccount()
   if (!account) return null
 
@@ -972,7 +974,7 @@ export function getCachedCredentials(): ClaudeCredentials | null {
     reason: cached ? "stale or expiring" : "empty",
   })
 
-  const fresh = refreshIfNeeded(account)
+  const fresh = refreshIfNeeded(account, 60_000, view)
   if (!fresh) {
     log("credentials_unavailable", { source: account.source })
     accountCacheMap.delete(account.source)
