@@ -43,9 +43,11 @@ function block(start: string): string {
 }
 
 function swap(text: string, from: RegExp | string, to: string): string {
-  const out = text.replace(from, () => to)
-  assert.notEqual(out, text, `installation.md no longer contains ${from}`)
-  return out
+  assert.ok(
+    text.search(from) >= 0,
+    `installation.md no longer contains ${from}`,
+  )
+  return text.replace(from, () => to)
 }
 
 let download = block("VERSION=")
