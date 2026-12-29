@@ -86,25 +86,25 @@ jobs:
 
       - run: pnpm test
 
-install:
-  runs-on: ubuntu-latest
-  timeout-minutes: 15
-  steps:
-    - uses: actions/checkout@v4
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
 
-    - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
 
-    - uses: actions/setup-node@v4
-      with:
-        node-version: "22"
-        cache: "pnpm"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
 
-    - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
 
-    - run: pnpm run build
+      - run: pnpm run build
 
-    - name: Install the packed archive as installation.md says
-      run: node --experimental-strip-types scripts/smoke-install.ts "$(npm pack --silent)"
+      - name: Install the packed archive as installation.md says
+        run: node --experimental-strip-types scripts/smoke-install.ts "$(npm pack --silent)"
 
-    - name: Install the published release as installation.md says
-      run: node --experimental-strip-types scripts/smoke-install.ts
+      - name: Install the published release as installation.md says
+        run: node --experimental-strip-types scripts/smoke-install.ts
