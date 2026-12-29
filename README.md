@@ -48,17 +48,34 @@ Install the opencode-claude-accounts plugin and configure it by following: https
 
 **Option B: Manual setup**
 
-1. **Add the plugin** to `~/.config/opencode/opencode.json`:
+1. **Download the release archive** from [GitHub](https://github.com/mrmm-labs/opencode-claude-accounts/releases/latest), check it and unpack it. Set `VERSION` to the newest release:
+
+   ```bash
+   VERSION=5.6.0
+   DIR="$HOME/.local/share/opencode-plugins"
+   NAME="opencode-claude-accounts-$VERSION.tgz"
+   URL="https://github.com/mrmm-labs/opencode-claude-accounts/releases/download/v$VERSION"
+
+   mkdir -p "$DIR" && cd "$DIR" &&
+     curl -fLO "$URL/$NAME" &&
+     curl -fLO "$URL/$NAME.sha256" &&
+     shasum -a 256 -c "$NAME.sha256" &&
+     npm install --prefix "$DIR" --ignore-scripts "./$NAME"
+   ```
+
+2. **Add the plugin** to `~/.config/opencode/opencode.json`, as an absolute path. OpenCode 1 uses the key `plugin` instead of `plugins`:
 
    ```json
    {
-     "plugin": ["opencode-claude-accounts@latest"]
+     "plugins": [
+       "/home/you/.local/share/opencode-plugins/node_modules/opencode-claude-accounts"
+     ]
    }
    ```
 
-   > The `@latest` tag ensures OpenCode always pulls the newest version on startup. No manual `npm install` is needed — OpenCode [automatically installs npm plugins using Bun at startup](https://opencode.ai/docs/plugins/#how-plugins-are-installed).
+   > Releases are on GitHub, not on npm. To update, run step 1 with the new version and restart OpenCode. If your config still names `opencode-claude-accounts@latest`, replace that entry with the path.
 
-2. **Use it** — just run OpenCode. The plugin handles auth automatically using your Claude Code credentials.
+3. **Use it** — just run OpenCode. The plugin handles auth automatically using your Claude Code credentials.
 
 **For LLM Agents**
 
@@ -1024,7 +1041,7 @@ types matching nothing that runs.
 | Keychain read timed out                             | Restart Keychain Access (can happen on macOS Tahoe)                                                                                             |
 | "Credentials are unavailable or expired"            | Run `claude` to refresh your Claude Code credentials                                                                                            |
 | "Extra usage is required for long context requests" | Your conversation exceeded 200k tokens. See [Long context (1M)](#long-context-1m) below                                                         |
-| Plugin not updating to latest version               | Delete the cached package: `rm -rf ~/.cache/opencode/packages/opencode-claude-accounts@latest/` then restart OpenCode                           |
+| Plugin not updating to latest version               | Install the new release archive, then restart OpenCode. See [Upgrading](installation.md#upgrading)                                              |
 
 ### Diagnostic logging
 
@@ -1072,7 +1089,7 @@ Precedence, least specific first:
 1. defaults
 2. `~/.config/opencode/claude-auth.jsonc`
 3. `<project>/claude-auth.jsonc`
-4. inline options in `opencode.jsonc` — `["opencode-claude-accounts", { "quotaProbe": true }]`
+4. inline options in `opencode.jsonc` — `["/path/to/opencode-claude-accounts", { "quotaProbe": true }]`
 5. `CLAUDE_AUTH_*` environment variables
 
 Environment stays highest so a single command can override without editing
@@ -1364,7 +1381,8 @@ hooks.response.push(async (res, ctx) => {
 
 The types are exported for authors who want them: `import type { Hooks,
 HookRequest, HookContext } from "opencode-claude-accounts"` (or
-`opencode-claude-accounts/hooks`).
+`opencode-claude-accounts/hooks`). For that, install the release archive in your
+own project: `npm install --save-dev ./opencode-claude-accounts-<version>.tgz`.
 
 | Hook       | Runs                                                                              | Receives                                                                                              |
 | ---------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
