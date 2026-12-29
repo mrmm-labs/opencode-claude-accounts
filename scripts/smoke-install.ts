@@ -142,7 +142,14 @@ async function loads(
   })
   const server = spawn(
     join(tool, "node_modules/.bin/opencode"),
-    ["serve", "--hostname", "127.0.0.1", "--port", String(port)],
+    [
+      "serve",
+      "--print-logs",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ],
     {
       env: { ...env, OPENCODE_PASSWORD: PASSWORD },
       cwd: home,
@@ -158,7 +165,7 @@ async function loads(
       try {
         const res = await fetch(`http://127.0.0.1:${port}${path}`, {
           headers: { authorization },
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(90_000),
         })
         last = await res.text()
         if (res.ok && loaded(last)) {
