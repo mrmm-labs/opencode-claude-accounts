@@ -7,7 +7,12 @@
  * would make one series per session. Posted through the trace Exporter, so it shares the
  * endpoint, headers and spool; points are summed per batch into delta data points.
  */
-import { mcpServer, type Attr, type UsageTokens } from "./otel.ts"
+import {
+  mcpServer,
+  resourceAttributes,
+  type Attr,
+  type UsageTokens,
+} from "./otel.ts"
 
 export type Point = {
   name: (typeof METRICS)[number]
@@ -207,11 +212,7 @@ export function encodeMetrics(
   return {
     resourceMetrics: [
       {
-        resource: {
-          attributes: [
-            { key: "service.name", value: { stringValue: serviceName } },
-          ],
-        },
+        resource: { attributes: resourceAttributes(serviceName) },
         scopeMetrics: [
           { scope: { name: "opencode-claude-accounts" }, metrics },
         ],

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { Exporter } from "./otel.ts"
+import { encode, Exporter, resourceAttributes, type Span } from "./otel.ts"
 import {
   compactionMetric,
   encodeMetrics,
@@ -160,5 +160,59 @@ describe("duration histogram buckets", () => {
     assert.equal(d.bucketCounts[i], "1")
     assert.equal(d.bucketCounts.at(-1), "1")
     assert.equal(d.bucketCounts[0], "1")
+  })
+})
+
+describe("resource attributes", () => {
+  const read = (env?: string) =>
+    Object.fromEntries(
+      resourceAttributes("svc", env).map((a) => [a.key, a.value.stringValue]),
+    )
+
+  it("adds the pairs of OTEL_RESOURCE_ATTRIBUTES to the configured service name", () => {
+    assert.deepEqual(read("host.name=mac, agent.role=interactive,"), {
+      "service.name": "svc",
+      "host.name": "mac",
+      "agent.role": "interactive",
+    })
+    assert.deepEqual(read("service.name=other"), { "service.name": "svc" })
+    assert.deepEqual(read(""), { "service.name": "svc" })
+  })
+
+  it("ignores a malformed value as a whole", () => {
+    for (const bad of ["host.name=mac,oops", "=x", "host.name=%zz", "a=b,%=c"])
+      assert.deepEqual(read(bad), { "service.name": "svc" }, bad)
+  })
+
+  it("returns any percent-encoded value unchanged", () => {
+    for (let c = 1; c < 0x3000; c++) {
+      const value = `a${String.fromCharCode(c)}b`
+      assert.equal(read(`k=${encodeURIComponent(value)}`).k, value)
+    }
+  })
+
+  it("is sent on spans and on metrics", () => {
+    const before = process.env.OTEL_RESOURCE_ATTRIBUTES
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "host.name=mac"
+    try {
+      const want = resourceAttributes("opencode", "host.name=mac")
+      const span = {
+        session: "s",
+        name: "n",
+        start: 1,
+        end: 2,
+        ok: true,
+        attrs: {},
+      } as unknown as Span
+      const spans = encode([span]) as any
+      const metrics = encodeMetrics([
+        { name: "agent.cost.usd", value: 1, at: 1, attrs: {} },
+      ]) as any
+      assert.deepEqual(spans.resourceSpans[0].resource.attributes, want)
+      assert.deepEqual(metrics.resourceMetrics[0].resource.attributes, want)
+    } finally {
+      if (before === undefined) delete process.env.OTEL_RESOURCE_ATTRIBUTES
+      else process.env.OTEL_RESOURCE_ATTRIBUTES = before
+    }
   })
 })

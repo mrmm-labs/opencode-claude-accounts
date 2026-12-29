@@ -10,6 +10,7 @@ import {
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
+import { registerHooks, stripTypeScriptTypes } from "node:module"
 import { before, describe, it } from "node:test"
 import { pathToFileURL } from "node:url"
 import { modelLiteral, setJsoncValue } from "./config-edit.ts"
@@ -162,6 +163,20 @@ function collectSourceFiles(dir = "."): string[] {
 }
 
 const SOURCE_FILES = collectSourceFiles()
+
+// Most tests import their own copy of the source, over 200 copies in all, and node strips the
+// types of every file of each. Strip each distinct text once; every copy still runs on its own.
+const stripped = new Map<string, string>()
+registerHooks({
+  load(url, context, nextLoad) {
+    if (!/\/opencode-claude-auth-[^/]*\/.*\.ts$/.test(url))
+      return nextLoad(url, context)
+    const text = readFileSync(new URL(url), "utf8")
+    const source = stripped.get(text) ?? stripTypeScriptTypes(text)
+    stripped.set(text, source)
+    return { format: "module", source, shortCircuit: true }
+  },
+})
 
 async function copySourceFiles(
   tempDir: string,
