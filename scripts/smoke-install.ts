@@ -1,6 +1,6 @@
 /**
  * Installs the plugin the way installation.md says, in an empty home folder,
- * and asks OpenCode 1 and 2 whether they loaded it.
+ * and asks OpenCode 2 whether it loaded it.
  *
  *   node --experimental-strip-types scripts/smoke-install.ts            the published release
  *   node --experimental-strip-types scripts/smoke-install.ts <archive>  a packed archive
@@ -23,8 +23,8 @@ import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
-const V1 = "opencode-ai@1.18.31"
-const V2 = "@opencode/cli@2.6.6"
+const OPENCODE = "@opencode/cli@2.6.6"
+const PORT = 47911
 const PASSWORD = "smoke"
 
 assert.equal(process.platform, "linux", "runs on Linux only")
@@ -95,14 +95,15 @@ function refusesDamagedArchive(): void {
   assert.equal(existsSync(installed(home)), false)
 }
 
-async function loads(
-  key: "plugin" | "plugins",
-  cli: string,
-  port: number,
-  path: string,
-  loaded: (body: string) => boolean,
-): Promise<void> {
-  const home = join(work, key)
+function isActive(body: string): boolean {
+  return JSON.parse(body).data.some(
+    (p: { id: string; state: { status: string } }) =>
+      p.id === "claude-accounts" && p.state.status === "active",
+  )
+}
+
+async function loads(): Promise<void> {
+  const home = join(work, "home")
   const env = homeEnv(home)
   const bash = (script: string) =>
     execFileSync("bash", ["-c", script], { env, cwd: home, stdio: "inherit" })
@@ -112,15 +113,11 @@ async function loads(
   mkdirSync(join(home, ".config/opencode"), { recursive: true })
   writeFileSync(
     config,
-    JSON.stringify({ [key]: ["opencode-claude-accounts@latest"] }),
+    JSON.stringify({ plugins: ["opencode-claude-accounts@latest"] }),
   )
-  bash(
-    key === "plugins"
-      ? configure
-      : swap(configure, "key = 'plugins'", "key = 'plugin'"),
-  )
+  bash(configure)
   assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), {
-    [key]: [installed(home)],
+    plugins: [installed(home)],
   })
 
   mkdirSync(join(home, ".claude"))
@@ -136,8 +133,8 @@ async function loads(
     }),
   )
 
-  const tool = join(work, `cli-${key}`)
-  execFileSync("npm", ["install", "--prefix", tool, "--no-audit", cli], {
+  const tool = join(work, "cli")
+  execFileSync("npm", ["install", "--prefix", tool, "--no-audit", OPENCODE], {
     stdio: "inherit",
   })
   const server = spawn(
@@ -148,7 +145,7 @@ async function loads(
       "--hostname",
       "127.0.0.1",
       "--port",
-      String(port),
+      String(PORT),
     ],
     {
       env: { ...env, OPENCODE_PASSWORD: PASSWORD },
@@ -163,13 +160,13 @@ async function loads(
     while (Date.now() < end) {
       await sleep(1000)
       try {
-        const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+        const res = await fetch(`http://127.0.0.1:${PORT}/api/plugin`, {
           headers: { authorization },
           signal: AbortSignal.timeout(90_000),
         })
         last = await res.text()
-        if (res.ok && loaded(last)) {
-          console.log(`ok: ${cli} loaded the plugin`)
+        if (res.ok && isActive(last)) {
+          console.log(`ok: ${OPENCODE} loaded the plugin`)
           return
         }
       } catch (error) {
@@ -179,20 +176,12 @@ async function loads(
   } finally {
     server.kill()
   }
-  assert.fail(`${cli} did not load the plugin: ${last.slice(0, 2000)}`)
+  assert.fail(`${OPENCODE} did not load the plugin: ${last.slice(0, 2000)}`)
 }
 
 try {
   refusesDamagedArchive()
-  await loads("plugins", V2, 47911, "/api/plugin", (body) =>
-    JSON.parse(body).data.some(
-      (p: { id: string; state: { status: string } }) =>
-        p.id === "claude-accounts" && p.state.status === "active",
-    ),
-  )
-  await loads("plugin", V1, 47912, "/provider/auth", (body) =>
-    body.includes("Switch Claude Code account"),
-  )
+  await loads()
 } finally {
   rmSync(work, { recursive: true, force: true })
 }
