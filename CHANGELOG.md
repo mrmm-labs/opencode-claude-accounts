@@ -40,6 +40,13 @@ Design decisions behind these changes are in [docs/adr](docs/adr/README.md); the
 * quota and reserve files are re-read only when they change; the usage index refresh went from about 10 ms to 0.3 ms
 * account profiles are fetched in parallel at start-up
 
+## [5.7.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.6.0...v5.7.0) (2026-12-30)
+
+
+### Features
+
+* **otel:** send the attributes of OTEL_RESOURCE_ATTRIBUTES ([#88](https://github.com/mrmm-labs/opencode-claude-accounts/issues/88)) ([56803df](https://github.com/mrmm-labs/opencode-claude-accounts/commit/56803dfa476c1ed677e49f0fecd1baa89aaafd0c))
+
 ## [5.6.0](https://github.com/mrmm-labs/opencode-claude-accounts/compare/v5.5.1...v5.6.0) (2026-12-28)
 
 ### What changes for you
